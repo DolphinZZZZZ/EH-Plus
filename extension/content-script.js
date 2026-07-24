@@ -2807,9 +2807,9 @@ const I18N = {
     browserStorageAddress: '{origin} / IndexedDB / Blob',
     directoryNotSelected: '未选择',
     chooseDirectory: '选择目录',
-    browserStoragePathRule: '默认存储不能直接跳转硬盘目录。Chrome 打开 chrome://version，Edge 打开 edge://version，复制 Profile Path 后查看这些候选目录：<Profile Path>\\IndexedDB\\https_e-hentai.org_0.indexeddb.leveldb、<Profile Path>\\IndexedDB\\https_exhentai.org_0.indexeddb.leveldb、<Profile Path>\\blob_storage\\、<Profile Path>\\Service Worker\\CacheStorage\\、<Profile Path>\\Local Storage\\leveldb\\。',
+    browserStoragePathRule: '默认存储属于扩展 origin，不属于 e-hentai.org / exhentai.org。Chrome 打开 chrome://version，Edge 打开 edge://version，复制 Profile Path 后查看：<Profile Path>\\IndexedDB\\chrome-extension_{extensionId}_0.indexeddb.leveldb；扩展本地状态位于 <Profile Path>\\Local Extension Settings\\{extensionId}\\。图片 Blob 由 IndexedDB 和浏览器内部映射管理；<Profile Path>\\blob_storage\\ 不能仅凭目录名直接对应到本扩展。',
     browserStoragePathRuleStatus: '点击地址可查看默认存储路径拼接规则',
-    browserStorageRiskTip: '浏览器默认存储通常可长期保存，但可能被以下操作清理：用户手动清理浏览数据、清理 Cookie 和其他网站数据、清理 e-hentai.org / exhentai.org 的站点数据、浏览器在磁盘压力或配额压力下回收默认存储、浏览器 profile 损坏/重置/同步/迁移异常、第三方清理工具清理浏览器缓存/站点数据、隐私软件或安全软件清理浏览器数据。需要更可控的文件缓存时，请使用自定义存储地址。',
+    browserStorageRiskTip: '浏览器默认存储属于扩展 origin；清理 e-hentai.org / exhentai.org 的站点数据不会清除此数据库。卸载扩展、换用不同扩展 ID、清除扩展数据、浏览器在磁盘或配额压力下回收、浏览器 profile 损坏/重置/迁移异常，或第三方清理工具、隐私软件和安全软件清理浏览器 profile，仍可能导致数据丢失。需要更可控的文件缓存时，请使用自定义存储地址。',
     directorySelected: '目录已选择',
     directorySelectCancelled: '已取消选择目录',
     directoryAuthorizationOpened: '目录授权窗口已打开，请在窗口内确认选择',
@@ -3052,13 +3052,15 @@ const I18N = {
     checkUpdate: '检查更新',
     checkingUpdate: '正在查询',
     downloadUpdate: '下载新版',
+    confirmUpdateDownload: '是否下载新版本 {version}？',
+    updateDismissed: '已忽略版本 {version}，检测到其他新版本时会再次提示。',
     updateNotConfigured: '尚未配置项目 GitHub Release 地址，无法检查真实版本。配置真实仓库和 Release API 后会直接查询 GitHub Releases。',
     updateAvailable: '发现新版本：{version}',
     updateLatest: '当前已是最新版本。',
     updateFailed: '检查更新失败：{message}',
     latestVersion: '最新版本',
     downloadUrl: '下载地址',
-    uniqueSourceNotice: '唯一官方来源是项目 GitHub 仓库。这里会打开真实项目地址。',
+    uniqueSourceNotice: '唯一官方来源是项目 GitHub 仓库。',
     freeNotice: '本项目免费开源。',
     resaleNotice: '其他任何地方付费获取，均为第三方将开源项目贩卖的个人行为，与本项目无关。',
     githubIconLabel: 'GitHub',
@@ -3098,9 +3100,9 @@ const I18N = {
     browserStorageAddress: '{origin} / IndexedDB / Blob',
     directoryNotSelected: 'Not selected',
     chooseDirectory: 'Choose directory',
-    browserStoragePathRule: 'Default storage cannot jump directly to a disk folder. In Chrome open chrome://version; in Edge open edge://version; copy Profile Path, then check these candidate folders: <Profile Path>\\IndexedDB\\https_e-hentai.org_0.indexeddb.leveldb, <Profile Path>\\IndexedDB\\https_exhentai.org_0.indexeddb.leveldb, <Profile Path>\\blob_storage\\, <Profile Path>\\Service Worker\\CacheStorage\\, <Profile Path>\\Local Storage\\leveldb\\.',
+    browserStoragePathRule: 'Default storage belongs to the extension origin, not e-hentai.org / exhentai.org. In Chrome open chrome://version; in Edge open edge://version; copy Profile Path, then check <Profile Path>\\IndexedDB\\chrome-extension_{extensionId}_0.indexeddb.leveldb. Extension-local state is under <Profile Path>\\Local Extension Settings\\{extensionId}\\. Image blobs use IndexedDB and browser-managed internal mappings; <Profile Path>\\blob_storage\\ cannot be attributed to this extension by folder name alone.',
     browserStoragePathRuleStatus: 'Click the address to see the default-storage path rule',
-    browserStorageRiskTip: 'Browser default storage can usually persist, but may be cleared by manual browsing-data cleanup, cookie/site-data cleanup, e-hentai.org / exhentai.org site-data cleanup, browser quota/disk-pressure eviction, profile reset/sync/migration issues, third-party cleaner tools, or privacy/security software. For more controllable file cache, use a custom storage address.',
+    browserStorageRiskTip: 'Browser default storage belongs to the extension origin; clearing e-hentai.org / exhentai.org site data does not remove this database. Uninstalling the extension, using a different extension ID, clearing extension data, quota/disk-pressure eviction, profile damage/reset/migration, third-party cleaners, or privacy/security software cleaning the browser profile can still remove it. For more controllable file cache, use a custom storage address.',
     directorySelected: 'Directory selected',
     directorySelectCancelled: 'Directory selection cancelled',
     directoryAuthorizationOpened: 'Directory authorization window opened. Confirm the directory there.',
@@ -3345,13 +3347,15 @@ const I18N = {
     checkUpdate: 'Check updates',
     checkingUpdate: 'Checking',
     downloadUpdate: 'Download update',
+    confirmUpdateDownload: 'Download new version {version}?',
+    updateDismissed: 'Version {version} was dismissed. You will be prompted again when another new version is available.',
     updateNotConfigured: 'The project GitHub Release URL is not configured, so real version checks cannot run yet. After a real repository and Release API are configured, updates will be queried from GitHub Releases.',
     updateAvailable: 'New version available: {version}',
     updateLatest: 'You are on the latest version.',
     updateFailed: 'Update check failed: {message}',
     latestVersion: 'Latest version',
     downloadUrl: 'Download URL',
-    uniqueSourceNotice: 'The only official source is the project GitHub repository. This panel opens the real project URL.',
+    uniqueSourceNotice: 'The only official source is the project GitHub repository.',
     freeNotice: 'This project is free and open source.',
     resaleNotice: 'Any paid copy from any other place is a third party reselling an open-source project as a personal act, unrelated to this project.',
     githubIconLabel: 'GitHub',
@@ -3500,7 +3504,7 @@ async function readStoredPanelState() {
 
 function buildInitialPanelFallbackState() {
   return {
-    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.0.1',
+    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.0.2',
     runtime: {
       owner: 'extension'
     },
@@ -3513,9 +3517,9 @@ function buildInitialPanelFallbackState() {
       concurrencyDisplayEnabled: false,
       pageOffset: 24,
       blobCacheEnabled: true,
-      readerCacheFirstEnabled: false,
+      readerCacheFirstEnabled: true,
       externalImageCacheFillEnabled: true,
-      autoPagerEnabled: false,
+      autoPagerEnabled: true,
       autoPagerRemain: 1,
       autoPagerMaxPages: 99,
       autoPagerImmediateEnabled: false,
@@ -3560,7 +3564,7 @@ function buildInitialPanelFallbackState() {
     migration: {},
     cleanup: {},
     about: {
-      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.0.1'
+      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.0.2'
     },
     logs: [],
     __ehplusPanelBootstrapOnly: true
@@ -3795,7 +3799,7 @@ ${autoPagerToggle}
           <button type="button" class="ehplus-btn" data-action="download-update" data-i18n="downloadUpdate" hidden>下载新版</button>
         </div>
         <div class="ehplus-result" data-role="update-result"></div>
-            <p data-i18n="uniqueSourceNotice">唯一官方来源是项目 GitHub 仓库。这里会打开真实项目地址。</p>
+            <p data-i18n="uniqueSourceNotice">唯一官方来源是项目 GitHub 仓库。</p>
         <p data-i18n="freeNotice">本项目免费开源。</p>
         <p data-i18n="resaleNotice">其他任何地方付费获取，均为第三方将开源项目贩卖的个人行为，与本项目无关。</p>
       </div>
@@ -4005,8 +4009,13 @@ function bindPanelActions(root) {
       return;
     }
 
-    if (action === 'check-update' || action === 'title-update') {
+    if (action === 'check-update') {
       await runUpdateAction(root, button);
+      return;
+    }
+
+    if (action === 'title-update') {
+      await handleAvailableUpdate(root);
       return;
     }
 
@@ -4252,6 +4261,32 @@ async function runUpdateAction(root, button) {
     if (label) label.textContent = t(root, 'checkUpdate');
     clampPanelPosition(root);
   }
+}
+
+async function handleAvailableUpdate(root) {
+  const result = root.__ehplusState?.about?.lastUpdateCheck;
+  const version = String(result?.latestVersion ?? '').trim();
+  const url = githubLinkUrl(result?.downloadUrl);
+  if (!(result?.ok && result.updateAvailable && version)) {
+    flashStatus(root, updateResultText(root, result));
+    return;
+  }
+
+  const confirmed = window.confirm(t(root, 'confirmUpdateDownload', { version }));
+  if (!confirmed) {
+    const response = await sendAndRender(root, { type: 'EHPLUS_DISMISS_UPDATE', version });
+    if (response?.result?.ok) {
+      flashStatus(root, t(root, 'updateDismissed', { version }));
+    }
+    return;
+  }
+
+  if (!url) {
+    flashStatus(root, t(root, 'downloadBlocked'));
+    return;
+  }
+  const response = await sendAndRender(root, { type: 'EHPLUS_DOWNLOAD_UPDATE', url });
+  flashStatus(root, response?.result?.ok ? t(root, 'downloadStarted') : t(root, 'downloadBlocked'));
 }
 
 function syncQuickSettingsToDrawer(root) {
@@ -4506,7 +4541,17 @@ function renderStorageAddress(root, state) {
 
 function browserStorageAddressText(root) {
   return t(root, 'browserStorageAddress', {
-    origin: location.origin || location.hostname || 'current site'
+    origin: extensionStorageOrigin()
+  });
+}
+
+function extensionStorageOrigin() {
+  return chrome.runtime.getURL('').replace(/\/+$/, '');
+}
+
+function browserStoragePathRuleText(root) {
+  return t(root, 'browserStoragePathRule', {
+    extensionId: chrome.runtime.id
   });
 }
 
@@ -4577,7 +4622,7 @@ async function openStorageAddress(root) {
       return;
     }
 
-    flashStatus(root, t(root, 'browserStoragePathRule'));
+    flashStatus(root, browserStoragePathRuleText(root));
   } finally {
     if (button) {
       setTimeout(() => {
@@ -5500,7 +5545,8 @@ function renderUpdateBadge(root, state) {
   const badge = root.querySelector('[data-action="title-update"]');
   if (!badge) return;
   const result = state?.about?.lastUpdateCheck;
-  badge.hidden = !(result?.ok && result.updateAvailable);
+  const dismissed = result?.latestVersion === state?.about?.dismissedUpdateVersion;
+  badge.hidden = !(result?.ok && result.updateAvailable) || dismissed;
   badge.title = result?.latestVersion ? t(root, 'updateAvailable', { version: result.latestVersion }) : t(root, 'updateBadge');
 }
 

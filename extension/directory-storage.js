@@ -129,6 +129,9 @@ export async function createDirectoryPreloadStore(rootHandle) {
     async list() {
       return listDirectoryRecords(recordsDir, imagesDir);
     },
+    async measureRecordMetadataBytes() {
+      return measureDirectoryTreeBytes(recordsDir);
+    },
     async deleteMany(records = []) {
       await runDirectoryMutation(() => deleteDirectoryRecords(recordsDir, imagesDir, records));
     },
@@ -255,6 +258,27 @@ export async function writeDirectoryLogsSnapshot(rootHandle, logs) {
   });
 }
 
+export async function readDirectoryDataSnapshot(rootHandle) {
+  if (!isDirectoryHandle(rootHandle)) {
+    throw new TypeError('directory handle required');
+  }
+
+  return runDirectoryMutation(async () => {
+    const [state, settings, stats, logs] = await Promise.all([
+      readDirectoryJsonSnapshot(rootHandle, STATE_DIR, 'ehplus-state.json'),
+      readDirectoryJsonSnapshot(rootHandle, SETTINGS_DIR, 'settings.json'),
+      readDirectoryJsonSnapshot(rootHandle, STATS_DIR, 'stats.json'),
+      readDirectoryLogsSnapshot(rootHandle)
+    ]);
+    return {
+      state: plainJsonObject(state),
+      settings: plainJsonObject(settings),
+      stats: plainJsonObject(stats),
+      logs
+    };
+  });
+}
+
 export function directoryLogDate(log) {
   const date = new Date(Number(log?.at) || 0);
   const year = date.getFullYear();
@@ -281,6 +305,41 @@ async function clearDirectoryLogSnapshotFiles(logsDir) {
       await removeEntry(logsDir, name);
     }
   }
+}
+
+async function readDirectoryJsonSnapshot(rootHandle, directoryName, fileName) {
+  try {
+    const directory = await rootHandle.getDirectoryHandle(directoryName);
+    const file = await (await directory.getFileHandle(fileName)).getFile();
+    return JSON.parse(await file.text());
+  } catch {
+    return null;
+  }
+}
+
+async function readDirectoryLogsSnapshot(rootHandle) {
+  let logsDir = null;
+  try {
+    logsDir = await rootHandle.getDirectoryHandle(LOGS_DIR);
+  } catch {
+    return [];
+  }
+
+  const logs = [];
+  for await (const [name, handle] of directoryEntries(logsDir)) {
+    if (handle?.kind !== 'file' || (name !== 'logs.json' && !DAILY_LOG_FILE_PATTERN.test(name))) continue;
+    try {
+      const parsed = JSON.parse(await (await handle.getFile()).text());
+      if (Array.isArray(parsed)) logs.push(...parsed.filter((log) => plainJsonObject(log)));
+    } catch {
+      // Ignore partial, stale swap, or manually edited log files.
+    }
+  }
+  return logs.sort((left, right) => (Number(right?.at) || 0) - (Number(left?.at) || 0));
+}
+
+function plainJsonObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
 export function normalizeDirectoryLabel(value) {
@@ -386,6 +445,20 @@ async function listDirectoryRecords(recordsDir, imagesDir) {
     }
   }
   return records;
+}
+
+async function measureDirectoryTreeBytes(directoryHandle) {
+  let total = 0;
+  for await (const [, handle] of directoryEntries(directoryHandle)) {
+    if (handle?.kind === 'file') {
+      total += (await handle.getFile()).size;
+      continue;
+    }
+    if (handle?.kind === 'directory') {
+      total += await measureDirectoryTreeBytes(handle);
+    }
+  }
+  return total;
 }
 
 async function migrateDirectoryImageLayout(recordsDir, imagesDir) {

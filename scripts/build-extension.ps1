@@ -2,9 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$manifestPath = Join-Path $root 'extension/manifest.json'
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$packageName = 'EH＋-extension-v{0}' -f $manifest.version
+$packageName = 'EH' + [char]0xFF0B
 $distRoot = Join-Path $root 'dist'
 $distDir = Join-Path $distRoot $packageName
 $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'
@@ -59,4 +57,4 @@ Compress-Archive -LiteralPath $archiveItems -DestinationPath $zipPath -Force
 
 Write-Host "Built extension directory: $distDir"
 Write-Host "Copied unpacked extension to: $downloadsPackageDir"
-Write-Host "Created zip package: $zipPath"
+Write-Host "Created release ZIP: $zipPath"

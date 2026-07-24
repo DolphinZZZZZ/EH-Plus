@@ -68,6 +68,12 @@ import { FakeStorage, buildPageKey } from '../shared/fake-storage.js';
 import { formatBytes, parsePositiveStorageLimit } from '../shared/format.js';
 import { migrateImages } from '../shared/migration.js';
 import {
+  compareVersions,
+  isAllowedGithubDownloadUrl,
+  isSelectedReleaseDownloadUrl,
+  selectReleaseAsset
+} from '../shared/release-update.js';
+import {
   buildExternalImageCacheFillRecord,
   buildExternalResourceCacheFillRecord,
   classifyEhPage,
@@ -97,7 +103,7 @@ import { imageCleanupZeroDayMessage, parseNonNegativeIntegerDays } from '../shar
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('release version 1.0.1 stays synchronized across metadata and runtime surfaces', async () => {
+test('release version 1.0.2 stays synchronized across metadata and runtime surfaces', async () => {
   const [packageJson, manifest, serviceWorker, contentScript, popupScript, popupHtml] = await Promise.all([
     readFile(join(root, 'package.json'), 'utf8').then(JSON.parse),
     readFile(join(root, 'extension', 'manifest.json'), 'utf8').then(JSON.parse),
@@ -107,15 +113,80 @@ test('release version 1.0.1 stays synchronized across metadata and runtime surfa
     readFile(join(root, 'extension', 'popup.html'), 'utf8')
   ]);
 
-  assert.equal(packageJson.version, '1.0.1');
+  assert.equal(packageJson.version, '1.0.2');
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(packageJson.description, 'Official 1.0.1 build for EH＋.');
+  assert.equal(packageJson.description, 'Official 1.0.2 build for EH＋.');
   assert.match(serviceWorker, /const EXTENSION_VERSION = chrome\.runtime\.getManifest\(\)\.version;/);
   assert.match(serviceWorker, /function normalizeState\(value\)[\s\S]*?extensionVersion: EXTENSION_VERSION,/);
   assert.match(serviceWorker, /currentVersion: EXTENSION_VERSION,/);
-  assert.equal((contentScript.match(/\?\? '1\.0\.1'/g) ?? []).length, 2);
+  assert.equal((contentScript.match(/\?\? '1\.0\.2'/g) ?? []).length, 2);
   assert.equal((popupScript.match(/mode: chrome\.runtime\.getManifest\(\)\.version/g) ?? []).length, 2);
-  assert.match(popupHtml, /data-i18n="mode">1\.0\.1<\/p>/);
+  assert.match(popupHtml, /data-i18n="mode">1\.0\.2<\/p>/);
+});
+
+test('build entrypoints use one fixed EH＋ folder and create one fixed Release ZIP', async () => {
+  const [buildAll, buildSync, buildPowerShell] = await Promise.all([
+    readFile(join(root, 'scripts', 'build-all.mjs'), 'utf8'),
+    readFile(join(root, 'scripts', 'build-sync.mjs'), 'utf8'),
+    readFile(join(root, 'scripts', 'build-extension.ps1'), 'utf8')
+  ]);
+
+  assert.match(buildAll, /const packageName = 'EH＋';/);
+  assert.match(buildSync, /const packageName = 'EH＋';/);
+  assert.match(buildPowerShell, /\$packageName = 'EH' \+ \[char\]0xFF0B/);
+
+  const buildSources = [buildAll, buildSync, buildPowerShell].join('\n');
+  assert.doesNotMatch(buildSources, /EH＋-extension-v/);
+  assert.equal((buildSources.match(/\bzipPath\b/g) ?? []).length >= 3, true);
+  assert.equal((buildSources.match(/Compress-Archive/g) ?? []).length >= 3, true);
+  assert.equal((buildSources.match(/Created release ZIP/g) ?? []).length >= 3, true);
+});
+
+test('release update helpers compare versions and select only the EH＋ Release ZIP', () => {
+  const fixedUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.2/EH.zip';
+  const legacyUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.1/EH.-extension-v1.0.1.zip';
+  const otherRepositoryUrl = 'https://github.com/example/EH-Plus/releases/download/v1.0.2/EH.zip';
+
+  assert.equal(compareVersions('v1.0.1', '1.0.1'), 0);
+  assert.equal(compareVersions('v1.0.2', '1.0.1') > 0, true);
+  assert.equal(selectReleaseAsset({
+    assets: [
+      { name: 'source-docs.zip', browser_download_url: 'https://github.com/example/source-docs.zip' },
+      { name: 'EH.zip', browser_download_url: fixedUrl }
+    ],
+    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'
+  }), fixedUrl);
+  assert.equal(selectReleaseAsset({
+    assets: [{ name: 'EH.-extension-v1.0.1.zip', browser_download_url: legacyUrl }]
+  }), legacyUrl);
+  assert.equal(selectReleaseAsset({
+    assets: [{ name: 'source-docs.zip', browser_download_url: 'https://github.com/example/source-docs.zip' }],
+    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'
+  }), null);
+  assert.equal(selectReleaseAsset({
+    assets: [{ name: 'EH.zip', browser_download_url: otherRepositoryUrl }]
+  }), null);
+  assert.equal(selectReleaseAsset({ assets: [] }), null);
+  assert.equal(isAllowedGithubDownloadUrl(fixedUrl), true);
+  assert.equal(isAllowedGithubDownloadUrl(otherRepositoryUrl), false);
+  assert.equal(isAllowedGithubDownloadUrl(`${fixedUrl}?download=1`), false);
+  assert.equal(isAllowedGithubDownloadUrl('https://objects.githubusercontent.com/release-assets/EH.zip'), false);
+  assert.equal(isAllowedGithubDownloadUrl('https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'), false);
+  assert.equal(isSelectedReleaseDownloadUrl(fixedUrl, {
+    ok: true,
+    updateAvailable: true,
+    downloadUrl: fixedUrl
+  }), true);
+  assert.equal(isSelectedReleaseDownloadUrl(fixedUrl, {
+    ok: true,
+    updateAvailable: false,
+    downloadUrl: fixedUrl
+  }), false);
+  assert.equal(isSelectedReleaseDownloadUrl(legacyUrl, {
+    ok: true,
+    updateAvailable: true,
+    downloadUrl: fixedUrl
+  }), false);
 });
 
 test('formats byte sizes with one decimal and TB maximum unit', () => {
@@ -132,6 +203,24 @@ test('storage summary shows image count and byte size together', async () => {
   assert.match(source, /\[t\(root, 'images'\), formatImageStorageSummary\(root, storage\)\]/);
   assert.match(source, /function formatImageStorageSummary\(root, storage = \{\}\)/);
   assert.match(source, /\$\{formatNumber\(root, imageCount\)\} \$\{t\(root, 'imageCountUnit'\)\} \/ \$\{formatBytes\(storage\.imageBytes \?\? 0\)\}/);
+});
+
+test('browser default storage address identifies the extension origin and profile paths', async () => {
+  const source = await readFile(join(root, 'extension', 'content-script.js'), 'utf8');
+
+  assert.match(source, /function extensionStorageOrigin\(\) \{\s*return chrome\.runtime\.getURL\(''\)\.replace\(\/\\\/\+\$\/, ''\);\s*\}/);
+  assert.match(source, /origin: extensionStorageOrigin\(\)/);
+  assert.doesNotMatch(
+    source.match(/function browserStorageAddressText\(root\) \{[\s\S]*?\n\}/)?.[0] ?? '',
+    /location\.(?:origin|hostname)/
+  );
+  assert.match(source, /function browserStoragePathRuleText\(root\)/);
+  assert.match(source, /extensionId: chrome\.runtime\.id/);
+  assert.match(source, /flashStatus\(root, browserStoragePathRuleText\(root\)\)/);
+  assert.equal((source.match(/chrome-extension_\{extensionId\}_0\.indexeddb\.leveldb/g) ?? []).length, 2);
+  assert.equal((source.match(/Local Extension Settings/g) ?? []).length, 2);
+  assert.equal((source.match(/blob_storage/g) ?? []).length, 2);
+  assert.doesNotMatch(source, /https_(?:e-hentai|exhentai)\.org_0\.indexeddb\.leveldb/);
 });
 
 test('stats panel opens history via service worker and does not render frequently watched controls', async () => {
@@ -156,6 +245,27 @@ test('about panel renders clickable GitHub URLs and does not render recommendati
   assert.match(source, /function createExternalLink\(url, text = url\)/);
   assert.doesNotMatch(source, /cooperativeCacheNotice/);
   assert.doesNotMatch(source, /href="https:\/\/github\.com\/machsix\/Super-preloader"/);
+});
+
+test('title update badge confirms download and remembers a declined release version', async () => {
+  const [contentScript, serviceWorker] = await Promise.all([
+    readFile(join(root, 'extension', 'content-script.js'), 'utf8'),
+    readFile(join(root, 'extension', 'service-worker.js'), 'utf8')
+  ]);
+
+  assert.match(contentScript, /if \(action === 'title-update'\) \{\s*await handleAvailableUpdate\(root\);/);
+  assert.match(contentScript, /window\.confirm\(t\(root, 'confirmUpdateDownload', \{ version \}\)\)/);
+  assert.match(contentScript, /type: 'EHPLUS_DISMISS_UPDATE', version/);
+  assert.match(contentScript, /type: 'EHPLUS_DOWNLOAD_UPDATE', url/);
+  assert.match(
+    contentScript,
+    /const dismissed = result\?\.latestVersion === state\?\.about\?\.dismissedUpdateVersion;\s*badge\.hidden = !\(result\?\.ok && result\.updateAvailable\) \|\| dismissed;/
+  );
+
+  assert.match(serviceWorker, /dismissedUpdateVersion: ''/);
+  assert.match(serviceWorker, /message\?\.type === 'EHPLUS_DISMISS_UPDATE'/);
+  assert.match(serviceWorker, /availableVersion === requestedVersion/);
+  assert.match(serviceWorker, /isSelectedReleaseDownloadUrl\(url, current\.about\?\.lastUpdateCheck\)/);
 });
 
 test('history page owns the page-type filter for frequent viewing', async () => {
@@ -3515,6 +3625,22 @@ test('extension runtime exposes reader cache-first interception controls', async
   assert.doesNotMatch(source, /pageKey\/url√|pageKey\/url √/);
 });
 
+test('local cache priority and auto pager default on while saved false stays off', async () => {
+  const [serviceWorker, contentScript] = await Promise.all([
+    readFile(join(root, 'extension', 'service-worker.js'), 'utf8'),
+    readFile(join(root, 'extension', 'content-script.js'), 'utf8')
+  ]);
+
+  assert.match(serviceWorker, /readerCacheFirstEnabled: true/);
+  assert.match(serviceWorker, /autoPagerEnabled: true/);
+  assert.match(serviceWorker, /readerCacheFirstEnabled: settings\.readerCacheFirstEnabled !== false/);
+  assert.match(serviceWorker, /autoPagerEnabled: settings\.autoPagerEnabled !== false/);
+  assert.match(
+    contentScript,
+    /function buildInitialPanelFallbackState\(\)[\s\S]{0,1000}?readerCacheFirstEnabled: true,[\s\S]{0,200}?autoPagerEnabled: true,/
+  );
+});
+
 test('built-in auto pager settings and internal cache path are wired', async () => {
   const contentScript = await readFile(join(root, 'extension', 'content-script.js'), 'utf8');
   assert.match(contentScript, /const autoPagerToggle = `/);
@@ -3586,7 +3712,7 @@ test('built-in auto pager settings and internal cache path are wired', async () 
 
   const serviceWorker = await readFile(join(root, 'extension', 'service-worker.js'), 'utf8');
   assert.match(serviceWorker, /const SETTINGS_VERSION = 15/);
-  assert.match(serviceWorker, /autoPagerEnabled: false/);
+  assert.match(serviceWorker, /autoPagerEnabled: true/);
   assert.match(serviceWorker, /autoPagerRemain: 1/);
   assert.match(serviceWorker, /autoPagerMaxPages: 99/);
   assert.match(serviceWorker, /if \(message\?\.type === INTERNAL_CACHE_QUERY_TYPE\)/);
@@ -3676,6 +3802,150 @@ test('directory log snapshots are split into daily files', async () => {
   assert.equal(logsDir.children.has('2024-06-10.json'), true);
   const june9 = JSON.parse(await (await logsDir.children.get('2024-06-09.json').getFile()).text());
   assert.deepEqual(june9.map((log) => log.message), ['first', 'third']);
+});
+
+test('directory data snapshots restore settings, statistics, and daily logs', async () => {
+  const directory = new FakeDirectoryHandle('existing-cache');
+  await directoryStorage.writeDirectoryStateSnapshot(directory, {
+    settings: {
+      language: 'en-US',
+      preloadAhead: 18,
+      storageMode: 'directory',
+      directoryLabel: 'existing-cache'
+    },
+    stats: {
+      readerReads: 41,
+      readerHits: 23
+    },
+    dawn: {
+      lastRunAt: 123456,
+      lastResult: 'existing-result'
+    }
+  });
+  await writeDirectoryLogsSnapshot(directory, [
+    { at: 200, requestId: 'newer', message: 'newer log' },
+    { at: 100, requestId: 'older', message: 'older log' }
+  ]);
+
+  assert.equal(typeof directoryStorage.readDirectoryDataSnapshot, 'function');
+  const snapshot = await directoryStorage.readDirectoryDataSnapshot(directory);
+  assert.equal(snapshot.state.dawn.lastResult, 'existing-result');
+  assert.equal(snapshot.settings.language, 'en-US');
+  assert.equal(snapshot.settings.preloadAhead, 18);
+  assert.equal(snapshot.stats.readerReads, 41);
+  assert.deepEqual(snapshot.logs.map((log) => log.requestId), ['newer', 'older']);
+});
+
+test('directory recovery applies stored settings and merges logs without duplicate entries', async () => {
+  const {
+    applyDirectoryDataSnapshot,
+    mergeDirectoryLogs
+  } = await import('../shared/directory-recovery.js');
+  const restored = applyDirectoryDataSnapshot({
+    settings: {
+      language: 'zh-CN',
+      preloadAhead: 6,
+      storageMode: 'indexeddb',
+      directoryLabel: ''
+    },
+    stats: {
+      readerReads: 2,
+      readerHits: 1
+    },
+    account: {
+      credits: 10
+    }
+  }, {
+    state: {
+      settings: {
+        language: 'en-US',
+        preloadAhead: 12
+      },
+      stats: {
+        readerReads: 30
+      },
+      account: {
+        credits: 999
+      }
+    },
+    settings: {
+      preloadAhead: 24
+    },
+    stats: {
+      readerHits: 20
+    }
+  }, {
+    directoryLabel: 'selected-cache'
+  });
+
+  assert.equal(restored.settings.language, 'en-US');
+  assert.equal(restored.settings.preloadAhead, 24);
+  assert.equal(restored.settings.storageMode, 'directory');
+  assert.equal(restored.settings.directoryCacheEnabled, true);
+  assert.equal(restored.settings.directoryLabel, 'selected-cache');
+  assert.equal(restored.stats.readerReads, 30);
+  assert.equal(restored.stats.readerHits, 20);
+  assert.equal(restored.account.credits, 999);
+
+  const duplicate = { at: 200, requestId: 'same', event: 'fixture', message: 'same log' };
+  const logs = mergeDirectoryLogs([
+    { at: 300, requestId: 'current', event: 'fixture', message: 'current log' },
+    duplicate
+  ], [
+    duplicate,
+    { at: 100, requestId: 'stored', event: 'fixture', message: 'stored log' }
+  ]);
+  assert.deepEqual(logs.map((log) => log.requestId), ['current', 'same', 'stored']);
+});
+
+test('reselecting an existing directory keeps stored history and images before appending new cache records', async () => {
+  const directory = new FakeDirectoryHandle('existing-cache');
+  const originalStore = await createDirectoryPreloadStore(directory);
+  await originalStore.put({
+    pageKey: 'history:9002001',
+    recordKind: 'history',
+    gid: '9002001',
+    title: 'Existing history',
+    historyLastVisitedAt: 100
+  });
+  await originalStore.put({
+    pageKey: '9002001:1',
+    imageUrl: 'https://images.example.test/existing.webp',
+    resourceKey: 'https://images.example.test/existing.webp',
+    imageBlob: new Blob(['existing-image'], { type: 'image/webp' }),
+    mimeType: 'image/webp',
+    hasImageBlob: true
+  });
+
+  const reselectedStore = await createDirectoryPreloadStore(directory);
+  assert.deepEqual(
+    (await reselectedStore.list()).map((record) => record.pageKey).sort(),
+    ['9002001:1', 'history:9002001']
+  );
+  await reselectedStore.put({
+    pageKey: '9002001:2',
+    imageUrl: 'https://images.example.test/new.webp',
+    resourceKey: 'https://images.example.test/new.webp',
+    imageBlob: new Blob(['new-image'], { type: 'image/webp' }),
+    mimeType: 'image/webp',
+    hasImageBlob: true
+  });
+
+  const records = await reselectedStore.list();
+  assert.deepEqual(
+    records.map((record) => record.pageKey).sort(),
+    ['9002001:1', '9002001:2', 'history:9002001']
+  );
+  assert.equal(records.filter((record) => record.hasImageBlob === true).length, 2);
+});
+
+test('directory recovery runs on extension update and directory selection before cache synchronization', async () => {
+  const serviceWorker = await readFile(join(root, 'extension', 'service-worker.js'), 'utf8');
+
+  assert.match(serviceWorker, /restoreAuthorizedDirectoryData\('installed'\)/);
+  assert.match(serviceWorker, /readDirectoryDataSnapshot\(selectedHandle\)/);
+  assert.match(serviceWorker, /restoreRuntimeFromDirectorySnapshot/);
+  assert.match(serviceWorker, /await restoreRuntimeFromDirectorySnapshot\([\s\S]*?await syncPreloadCacheState\(\)/);
 });
 
 test('directory authorization returns before migration and cache sync finish', async () => {
@@ -4192,9 +4462,103 @@ test('cleanup by days strips image bodies while keeping metadata records', async
 test('size-limit enforcement budgets image bytes from total allocated storage', async () => {
   const source = await readFile(join(root, 'extension', 'service-worker.js'), 'utf8');
 
-  // 规划 §953：分配上限按总占用口径，日志与其他缓存字节从预算中扣除。
-  assert.match(source, /maxImageBytes = Math\.max\(0, allocatedBytes - logBytes - computeOtherBytes\(records\)\);/);
+  // 分配上限按总占用口径，完整记录元数据、目录索引和运行态“其他”字节都从预算中扣除。
+  assert.match(source, /const otherBytes = await computeOtherBytes\(activeStore, allRecords, currentState\);/);
+  assert.match(source, /maxImageBytes = computeImageStorageBudget\(\{ allocatedBytes, logBytes, otherBytes \}\);/);
   assert.match(source, /planImageCacheLimitCleanup\(records, \{\s*maxImageBytes,\s*protection: protectionSettings\(settings\)\s*\}\)/);
+});
+
+test('other storage accounting includes record metadata and runtime state without double-counting image bodies', async () => {
+  const {
+    computeImageStorageBudget,
+    computeOtherStorageBytes,
+    computeRecordMetadataBytes,
+    computeRuntimeStateOtherBytes
+  } = await import('../shared/storage-usage.js');
+
+  const imageRecord = {
+    pageKey: '9001001:1',
+    title: 'Fixture image record metadata',
+    imageUrl: 'https://images.example.test/fixture-1.webp',
+    imageBlob: new Blob(['x'.repeat(4096)], { type: 'image/webp' }),
+    dataUrl: `data:image/webp;base64,${'A'.repeat(4096)}`,
+    imageBytes: 4096,
+    hasImageBlob: true
+  };
+  const records = [
+    imageRecord,
+    {
+      pageKey: 'history:9001001',
+      recordKind: 'history',
+      title: 'History metadata',
+      historyVisitCount: 3
+    }
+  ];
+  const state = {
+    extensionVersion: '1.0.1',
+    mode: 'official',
+    settings: { language: 'zh-CN', storageLimitValue: 2, storageLimitUnit: 'GB' },
+    runtime: { owner: 'extension', temporaryState: 'runtime-state'.repeat(8) },
+    account: { credits: 12345, diagnostic: 'account-state'.repeat(8) },
+    dawn: { lastResult: '签到成功', diagnostic: 'dawn-state'.repeat(8) },
+    stats: { readerReads: 12, frequent: [{ gid: '9001001', title: 'Stats entry' }] },
+    migration: { status: 'idle', diagnostic: 'migration-state'.repeat(8) },
+    cleanup: { lastResult: { removed: 2 }, diagnostic: 'cleanup-state'.repeat(8) },
+    storage: {
+      imageBytes: 999999,
+      logBytes: 999999,
+      otherBytes: 999999,
+      totalBytes: 999999,
+      usageBytes: 999999,
+      quotaBytes: 999999,
+      readerRecords: [{ pageKey: '9001001:1', hasImage: true }]
+    }
+  };
+
+  const recordBytes = computeRecordMetadataBytes(records);
+  const stateBytes = computeRuntimeStateOtherBytes(state);
+  assert.ok(recordBytes > 0);
+  assert.ok(stateBytes > 0);
+  assert.equal(computeOtherStorageBytes({ records, state }), recordBytes + stateBytes);
+
+  const largerImageBodies = records.map((record, index) => index === 0 ? {
+    ...record,
+    imageBlob: new Blob(['x'.repeat(16384)], { type: 'image/webp' }),
+    dataUrl: `data:image/webp;base64,${'B'.repeat(16384)}`
+  } : record);
+  assert.equal(
+    computeRecordMetadataBytes(largerImageBodies),
+    recordBytes,
+    'image payload bytes belong to the image category and must not be counted again as other bytes'
+  );
+
+  const minimalStateBytes = computeRuntimeStateOtherBytes({ storage: {} });
+  assert.ok(stateBytes > minimalStateBytes, 'account, Dawn, stats, migration, cleanup, settings and runtime state must count');
+  assert.equal(computeImageStorageBudget({ allocatedBytes: 1000, logBytes: 200, otherBytes: 300 }), 500);
+  assert.equal(computeImageStorageBudget({ allocatedBytes: 1000, logBytes: 700, otherBytes: 500 }), 0);
+});
+
+test('directory store measures grouped records and URL index files as other storage', async () => {
+  const root = new FakeDirectoryHandle('metadata-usage');
+  const store = await createDirectoryPreloadStore(root);
+  await store.put({
+    pageKey: '9001001:2',
+    pageUrl: 'https://reader.example.test/s/fixture-token-a/9001001-2',
+    imageUrl: 'https://images.example.test/fixture-2.webp',
+    resourceKey: 'https://images.example.test/fixture-2.webp',
+    title: 'Directory metadata',
+    imageBlob: new Blob(['image-bytes'], { type: 'image/webp' }),
+    imageBytes: 11,
+    mimeType: 'image/webp',
+    hasImageBlob: true
+  });
+
+  assert.equal(typeof store.measureRecordMetadataBytes, 'function');
+  const recordsDir = root.children.get('records');
+  const gidFile = recordsDir.children.get('gid').children.get('gid-9001001.json');
+  const urlFile = recordsDir.children.get('url').children.get('url-https%3A%2F%2Fimages.example.test%2Ffixture-2.webp.json');
+  const expectedBytes = (await gidFile.getFile()).size + (await urlFile.getFile()).size;
+  assert.equal(await store.measureRecordMetadataBytes(), expectedBytes);
 });
 
 test('external cache-fill stores keyless H@H images as temporary url records', async () => {
