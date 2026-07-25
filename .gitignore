@@ -10,3 +10,7 @@ build-run.cmd
 *.log
 .DS_Store
 Thumbs.db
+
+# Local icon design drafts; only the adopted formal icon is published.
+extension/icons/candidates/
+extension/icons/icon-applied-preview.png

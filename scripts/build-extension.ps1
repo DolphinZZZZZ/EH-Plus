@@ -2,9 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$manifestPath = Join-Path $root 'extension/manifest.json'
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$packageName = 'EH＋-extension-v{0}' -f $manifest.version
+$packageName = 'EH' + [char]0xFF0B
 $distRoot = Join-Path $root 'dist'
 $distDir = Join-Path $distRoot $packageName
 $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'
@@ -21,16 +19,24 @@ function Reset-Directory {
 }
 
 & (Join-Path $root 'scripts/generate-icons.ps1')
-if ($LASTEXITCODE -ne 0) {
-  node (Join-Path $root 'scripts/generate-icons.mjs')
-  if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
-}
 
 Reset-Directory -Path $distDir
 Get-ChildItem -LiteralPath (Join-Path $root 'extension') | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination $distDir -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $root 'shared') -Destination (Join-Path $distDir 'shared') -Recurse -Force
+
+$excludedDesignAssets = @(
+  (Join-Path $distDir 'icons/candidates'),
+  (Join-Path $distDir 'icons/icon-1024.png'),
+  (Join-Path $distDir 'icons/icon-applied-preview.png')
+)
+foreach ($excluded in $excludedDesignAssets) {
+  if (Test-Path -LiteralPath $excluded) {
+    Remove-Item -LiteralPath $excluded -Recurse -Force
+  }
+}
+
 $serviceWorkerPath = Join-Path $distDir 'service-worker.js'
 (Get-Content -LiteralPath $serviceWorkerPath -Raw).Replace('../shared/', './shared/') | Set-Content -LiteralPath $serviceWorkerPath -NoNewline
 
@@ -59,4 +65,4 @@ Compress-Archive -LiteralPath $archiveItems -DestinationPath $zipPath -Force
 
 Write-Host "Built extension directory: $distDir"
 Write-Host "Copied unpacked extension to: $downloadsPackageDir"
-Write-Host "Created zip package: $zipPath"
+Write-Host "Created release ZIP: $zipPath"

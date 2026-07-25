@@ -4,11 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const manifest = JSON.parse(readFileSync(join(root, 'extension', 'manifest.json'), 'utf8'));
-const packageName = `EH＋-extension-v${manifest.version}`;
+const packageName = 'EH＋';
 const distDir = join(root, 'dist', packageName);
-const downloadsDir = join(process.env.USERPROFILE || '', 'Downloads', packageName);
-const zipPath = join(process.env.USERPROFILE || '', 'Downloads', `${packageName}.zip`);
+const downloadsRoot = join(process.env.USERPROFILE || '', 'Downloads');
+const downloadsDir = join(downloadsRoot, packageName);
+const zipPath = join(downloadsRoot, `${packageName}.zip`);
 
 function runNode(scriptPath) {
   const result = spawnSync(process.execPath, [scriptPath], {
@@ -37,6 +37,15 @@ resetDir(distDir);
 copyTree(join(root, 'extension'), distDir);
 copyTree(join(root, 'shared'), join(distDir, 'shared'));
 
+const excludedDesignAssets = [
+  join(distDir, 'icons', 'candidates'),
+  join(distDir, 'icons', 'icon-1024.png'),
+  join(distDir, 'icons', 'icon-applied-preview.png')
+];
+for (const excluded of excludedDesignAssets) {
+  rmSync(excluded, { recursive: true, force: true });
+}
+
 const serviceWorkerPath = join(distDir, 'service-worker.js');
 const serviceWorkerSource = readFileSync(serviceWorkerPath, 'utf8').replaceAll('../shared/', './shared/');
 writeFileSync(serviceWorkerPath, serviceWorkerSource, 'utf8');
@@ -47,16 +56,23 @@ copyTree(distDir, downloadsDir);
 if (existsSync(zipPath)) {
   rmSync(zipPath, { force: true });
 }
-
-const archiver = spawnSync(
-  'powershell',
-  ['-NoProfile', '-Command', `Compress-Archive -LiteralPath '${distDir.replace(/'/g, "''")}\\*' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`],
-  { stdio: 'inherit' }
-);
-if (archiver.status !== 0) {
-  console.warn('Zip creation failed; unpacked builds are ready.');
+const archive = spawnSync('pwsh', [
+  '-NoProfile',
+  '-Command',
+  "$ErrorActionPreference = 'Stop'; $items = Get-ChildItem -LiteralPath $env:EHPLUS_ZIP_SOURCE | Select-Object -ExpandProperty FullName; Compress-Archive -LiteralPath $items -DestinationPath $env:EHPLUS_ZIP_TARGET -Force"
+], {
+  cwd: root,
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    EHPLUS_ZIP_SOURCE: distDir,
+    EHPLUS_ZIP_TARGET: zipPath
+  }
+});
+if (archive.status !== 0) {
+  throw new Error(`Release ZIP creation failed with exit code ${archive.status}`);
 }
 
 console.log(`Built extension directory: ${distDir}`);
 console.log(`Copied unpacked extension to: ${downloadsDir}`);
-console.log(`Created zip package: ${zipPath}`);
+console.log(`Created release ZIP: ${zipPath}`);

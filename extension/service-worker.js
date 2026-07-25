@@ -52,6 +52,7 @@ import {
   dismissDirectoryAuthorizationNotice,
   loadDirectoryHandleRecord,
   loadWritableDirectoryHandle,
+  readDirectoryDataSnapshot,
   saveDirectoryHandle,
   writeDirectoryLogsSnapshot,
   writeDirectoryStateSnapshot
@@ -71,8 +72,22 @@ import {
   touchRecordAccess
 } from '../shared/cleanup.js';
 import { parsePositiveStorageLimit } from '../shared/format.js';
+import {
+  applyDirectoryDataSnapshot,
+  mergeDirectoryLogs
+} from '../shared/directory-recovery.js';
 import { reconcilePreloadQueueWithExternalActivity } from '../shared/preload-queue.js';
+import {
+  compareVersions,
+  isSelectedReleaseDownloadUrl,
+  normalizeVersion,
+  selectReleaseAsset
+} from '../shared/release-update.js';
 import { recordFrequentWatch, updateFrequentWatchTitle } from '../shared/statistics.js';
+import {
+  computeImageStorageBudget,
+  computeOtherStorageBytes
+} from '../shared/storage-usage.js';
 
 const STATE_KEY = 'ehplus_live_state';
 const LOGS_KEY = 'ehplus_live_logs';
@@ -175,9 +190,9 @@ const DEFAULT_SETTINGS = {
   concurrencyDisplayEnabled: false,
   pageOffset: 24,
   blobCacheEnabled: true,
-  readerCacheFirstEnabled: false,
+  readerCacheFirstEnabled: true,
   externalImageCacheFillEnabled: true,
-  autoPagerEnabled: false,
+  autoPagerEnabled: true,
   autoPagerRemain: 1,
   autoPagerMaxPages: 99,
   autoPagerImmediateEnabled: false,
@@ -213,6 +228,7 @@ const DEFAULT_SETTINGS = {
 let pendingDirectoryPickerTabId = null;
 let pendingDirectorySwitchSnapshot = null;
 let pendingDirectorySwitchRequest = null;
+let directorySelectionInProgress = false;
 
 // ---------- state-message-timeout 优化：内存态状态/日志缓存 ----------
 // 状态读走内存，写内存后合并落盘；日志追加只操作内存数组并防抖落盘，
@@ -370,6 +386,7 @@ const DEFAULT_STATE = {
     uniqueSource: true,
     freeSoftware: true,
     lastUpdateCheck: null,
+    dismissedUpdateVersion: '',
     updateCheckIntervalMs: UPDATE_CHECK_INTERVAL_MS
   },
   logs: [
@@ -406,6 +423,7 @@ setTimeout(() => {
 }, 0);
 
 chrome.runtime.onInstalled.addListener(async () => {
+  const directoryRecovery = await restoreAuthorizedDirectoryData('installed');
   await chrome.storage.local.remove(LEGACY_STORAGE_KEYS);
   const state = await updateState((state) => addLog({
     ...state,
@@ -432,6 +450,9 @@ chrome.runtime.onInstalled.addListener(async () => {
   await syncCacheDedupeAlarm();
   await syncRuntimeCleanupAlarm();
   await maybeRunRuntimeCleanupOnWake('installed');
+  if (directoryRecovery.scanned) {
+    await syncPreloadCacheState();
+  }
 });
 
 chrome.runtime.onStartup.addListener(async () => {
@@ -1115,12 +1136,52 @@ async function handleMessage(message, sender) {
     return runUpdateCheck(sender, { reason: 'scheduled-7d', force: false });
   }
 
+  if (message?.type === 'EHPLUS_DISMISS_UPDATE') {
+    const requestedVersion = normalizeVersion(message.version ?? '');
+    const current = await getState();
+    const availableVersion = normalizeVersion(current.about?.lastUpdateCheck?.latestVersion ?? '');
+    const canDismiss = Boolean(
+      requestedVersion
+      && current.about?.lastUpdateCheck?.updateAvailable
+      && availableVersion === requestedVersion
+    );
+    if (!canDismiss) {
+      return {
+        ok: true,
+        state: current,
+        result: {
+          ok: false,
+          message: '当前没有可忽略的匹配新版本。',
+          version: requestedVersion
+        }
+      };
+    }
+
+    const state = await updateState((item) => ({
+      ...item,
+      about: {
+        ...item.about,
+        dismissedUpdateVersion: requestedVersion
+      }
+    }));
+    return {
+      ok: true,
+      state,
+      result: {
+        ok: true,
+        message: `已忽略版本 ${requestedVersion}。`,
+        version: requestedVersion
+      }
+    };
+  }
+
   if (message?.type === 'EHPLUS_DOWNLOAD_UPDATE') {
     const url = String(message.url ?? '');
-    if (!isAllowedGithubDownloadUrl(url)) {
+    const current = await getState();
+    if (!isSelectedReleaseDownloadUrl(url, current.about?.lastUpdateCheck)) {
       const result = {
         ok: false,
-        message: '下载地址不是允许的 GitHub Release 地址',
+        message: '下载地址不是最近一次更新检查选中的官方 GitHub Release 资产',
         url
       };
       const state = await updateState((current) => addLog(current, {
@@ -1241,15 +1302,24 @@ async function handleDirectorySelected(message, sender) {
   if (!selectedHandle) {
     return { ok: false, error: 'directory-not-authorized' };
   }
+  // Start the read immediately, before migration/progress writes can replace an existing
+  // state/settings/log snapshot in the newly selected directory. The background finalizer
+  // awaits this promise, so the picker message can still acknowledge quickly.
+  const directorySnapshotPromise = readDirectoryDataSnapshot(selectedHandle).catch(() => null);
+  directorySelectionInProgress = true;
   const snapshot = pendingDirectorySwitchSnapshot;
   pendingDirectorySwitchSnapshot = null;
 
-  if (snapshot?.fromLabel && snapshot.fromLabel !== label) {
+  const changedDirectory = snapshot?.fromHandleRecord?.handle
+    ? !(await directoryHandlesMatch(snapshot.fromHandleRecord.handle, selectedHandle))
+    : Boolean(snapshot?.fromLabel && snapshot.fromLabel !== label);
+  if (snapshot?.fromLabel && changedDirectory) {
     pendingDirectorySwitchRequest = {
       fromLabel: snapshot.fromLabel,
       toLabel: label,
       selectedAt,
       snapshot,
+      directorySnapshotPromise,
       sender
     };
     await notifyDirectorySwitchConfirm(snapshot.fromLabel, label);
@@ -1269,6 +1339,7 @@ async function handleDirectorySelected(message, sender) {
     label,
     selectedAt,
     before,
+    directorySnapshotPromise,
     sender
   }), DIRECTORY_SELECTION_BACKGROUND_DELAY_MS);
 
@@ -1291,7 +1362,9 @@ async function handleDirectorySwitchResponse(message, sender) {
     await saveDirectoryHandle(pending.snapshot.fromHandleRecord.handle, {
       label: pending.snapshot.fromLabel
     });
+    directorySelectionInProgress = false;
     const state = await getState();
+    await flushActiveDirectorySnapshots(state).catch(() => {});
     await notifyDirectorySelected(state);
     return { ok: true, cancelled: true, state };
   }
@@ -1299,6 +1372,7 @@ async function handleDirectorySwitchResponse(message, sender) {
   const before = await getState();
   const newHandle = await loadWritableDirectoryHandle();
   if (!newHandle) {
+    directorySelectionInProgress = false;
     return { ok: false, error: 'directory-not-authorized' };
   }
 
@@ -1318,6 +1392,7 @@ async function handleDirectorySwitchResponse(message, sender) {
       before,
       sender: pending.sender ?? sender,
       migrationResult,
+      directorySnapshotPromise: pending.directorySnapshotPromise,
       migrationSourceLabel: pending.fromLabel
     });
   }, DIRECTORY_SELECTION_BACKGROUND_DELAY_MS);
@@ -1336,67 +1411,81 @@ async function finalizeDirectorySelection({
   before,
   sender,
   migrationResult = null,
+  directorySnapshotPromise = null,
   migrationSourceLabel = ''
 }) {
-  const result = migrationResult ?? await migrateIndexedDbCacheToDirectory({
-    deleteOldCache: before.settings.deleteOldCacheAfterMigration === true
-  });
-  const state = await updateState((current) => addLog({
-    ...current,
-    settings: normalizeSettings({
-      ...current.settings,
-      storageMode: 'directory',
-      directoryCacheEnabled: true,
+  try {
+    const result = migrationResult ?? await migrateIndexedDbCacheToDirectory({
+      deleteOldCache: before.settings.deleteOldCacheAfterMigration === true
+    });
+    const directorySnapshot = await Promise.resolve(directorySnapshotPromise).catch(() => null);
+    const recovery = await restoreRuntimeFromDirectorySnapshot(directorySnapshot, {
       directoryLabel: label,
-      settingsVersion: SETTINGS_VERSION
-    }),
-    runtime: applyDirectoryAuthorizationRuntime(current.runtime, {
-      requestedMode: 'directory',
-      directoryLabel: label,
-      writable: true
-    }),
-    migration: {
-      ...current.migration,
-      status: migrationResultStatus(result),
-      targetDirectoryLabel: label,
-      oldCacheCount: result.oldCacheCount,
-      oldCacheBytes: result.oldCacheBytes,
-      totalCount: result.totalCount ?? current.migration.totalCount,
-      migratedCount: result.migratedCount,
-      skippedCount: result.skippedCount ?? 0,
-      failedCount: result.failedCount,
-      deletedOldCache: result.deletedOldCache,
-      lastRunAt: selectedAt,
-      progressUpdatedAt: Date.now(),
-      lastError: result.ok || result.cancelled ? '' : (result.error ?? 'migration failed')
-    }
-  }, {
-    level: result.ok ? 'info' : (result.cancelled ? 'warn' : 'error'),
-    event: 'storage.directory',
-    action: migrationSourceLabel ? 'switch-and-migrate-directory-storage' : 'authorize-and-migrate-directory-storage',
-    message: result.ok
-      ? migrationSourceLabel
-        ? `已将 ${migrationSourceLabel} 的缓存迁移到 ${label}`
-        : '自定义存储目录已授权，缓存已切换并迁移到该目录'
-      : result.cancelled
-        ? `目录已切换到 ${label}，迁移被手动取消（可重试续迁）`
-        : migrationSourceLabel
-          ? `目录已切换到 ${label}，但旧目录缓存迁移失败`
-          : '自定义存储目录已授权，但旧缓存迁移失败',
-    sender,
-    context: {
-      label,
-      sourceLabel: migrationSourceLabel || 'IndexedDB/Blob'
-    },
-    result: {
-      ...result,
-      failures: (result.failures ?? []).slice(0, 5),
-      storageMode: 'directory'
-    }
-  }));
-  await syncPreloadCacheState();
-  await notifyDirectorySelected(state);
-  return { ok: true, state };
+      reason: migrationSourceLabel ? 'directory-switch' : 'directory-selection'
+    });
+    const state = await updateState((current) => addLog({
+      ...current,
+      settings: normalizeSettings({
+        ...current.settings,
+        storageMode: 'directory',
+        directoryCacheEnabled: true,
+        directoryLabel: label,
+        settingsVersion: SETTINGS_VERSION
+      }),
+      runtime: applyDirectoryAuthorizationRuntime(current.runtime, {
+        requestedMode: 'directory',
+        directoryLabel: label,
+        writable: true
+      }),
+      migration: {
+        ...current.migration,
+        status: migrationResultStatus(result),
+        targetDirectoryLabel: label,
+        oldCacheCount: result.oldCacheCount,
+        oldCacheBytes: result.oldCacheBytes,
+        totalCount: result.totalCount ?? current.migration.totalCount,
+        migratedCount: result.migratedCount,
+        skippedCount: result.skippedCount ?? 0,
+        failedCount: result.failedCount,
+        deletedOldCache: result.deletedOldCache,
+        lastRunAt: selectedAt,
+        progressUpdatedAt: Date.now(),
+        lastError: result.ok || result.cancelled ? '' : (result.error ?? 'migration failed')
+      }
+    }, {
+      level: result.ok ? 'info' : (result.cancelled ? 'warn' : 'error'),
+      event: 'storage.directory',
+      action: migrationSourceLabel ? 'switch-and-migrate-directory-storage' : 'authorize-and-migrate-directory-storage',
+      message: result.ok
+        ? migrationSourceLabel
+          ? `已将 ${migrationSourceLabel} 的缓存迁移到 ${label}`
+          : '自定义存储目录已授权，缓存已切换并迁移到该目录'
+        : result.cancelled
+          ? `目录已切换到 ${label}，迁移被手动取消（可重试续迁）`
+          : migrationSourceLabel
+            ? `目录已切换到 ${label}，但旧目录缓存迁移失败`
+            : '自定义存储目录已授权，但旧缓存迁移失败',
+      sender,
+      context: {
+        label,
+        sourceLabel: migrationSourceLabel || 'IndexedDB/Blob'
+      },
+      result: {
+        ...result,
+        failures: (result.failures ?? []).slice(0, 5),
+        recoveredSettings: recovery.restoredSettings,
+        recoveredStats: recovery.restoredStats,
+        recoveredLogs: recovery.restoredLogCount,
+        storageMode: 'directory'
+      }
+    }));
+    await syncPreloadCacheState();
+    await notifyDirectorySelected(state);
+    return { ok: true, state };
+  } finally {
+    directorySelectionInProgress = false;
+    await flushActiveDirectorySnapshots().catch(() => {});
+  }
 }
 
 async function migrateDirectoryCacheToDirectory(fromHandle, toHandle, { deleteOldCache = false } = {}) {
@@ -1407,6 +1496,101 @@ async function migrateDirectoryCacheToDirectory(fromHandle, toHandle, { deleteOl
   } catch (error) {
     return emptyMigrationResult(error?.message ?? String(error));
   }
+}
+
+async function directoryHandlesMatch(left, right) {
+  if (left === right) return true;
+  if (typeof left?.isSameEntry === 'function') {
+    try {
+      return await left.isSameEntry(right);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof right?.isSameEntry === 'function') {
+    try {
+      return await right.isSameEntry(left);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function restoreAuthorizedDirectoryData(reason) {
+  try {
+    const current = await getState();
+    if (current.settings.storageMode !== 'directory' || !current.settings.directoryLabel) {
+      return { scanned: false, reason: 'directory-not-selected' };
+    }
+    const handle = await loadWritableDirectoryHandle({ refresh: true });
+    if (!handle) {
+      return { scanned: false, reason: 'directory-not-authorized' };
+    }
+    const snapshot = await readDirectoryDataSnapshot(handle);
+    const result = await restoreRuntimeFromDirectorySnapshot(snapshot, {
+      directoryLabel: current.settings.directoryLabel,
+      reason
+    });
+    return { ...result, scanned: true };
+  } catch (error) {
+    return {
+      scanned: false,
+      reason: 'directory-scan-failed',
+      error: error?.message ?? String(error)
+    };
+  }
+}
+
+async function restoreRuntimeFromDirectorySnapshot(snapshot, options = {}) {
+  if (!snapshot) {
+    return {
+      state: await getState(),
+      restoredSettings: false,
+      restoredStats: false,
+      restoredLogCount: 0
+    };
+  }
+
+  const run = async () => {
+    const current = await getState();
+    await ensureLogMemoryLoaded();
+    const restored = normalizeState(applyDirectoryDataSnapshot(current, snapshot, {
+      directoryLabel: options.directoryLabel
+    }));
+    const storedLogs = [
+      ...(Array.isArray(snapshot.state?.logs) ? snapshot.state.logs : []),
+      ...(Array.isArray(snapshot.logs) ? snapshot.logs : [])
+    ];
+    const logs = trimLogs(mergeDirectoryLogs(logMemory.logs, storedLogs), restored.settings);
+    logMemory.logs = logs;
+    logMemory.loaded = true;
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = 0;
+    }
+    await chrome.storage.local.set({ [LOGS_KEY]: logs });
+
+    const next = normalizeState({
+      ...restored,
+      storage: {
+        ...restored.storage,
+        logBytes: estimateLogBytes(logs),
+        logCount: logs.length
+      }
+    });
+    await writeRuntimeState(next);
+    return {
+      state: next,
+      reason: options.reason ?? 'directory-scan',
+      restoredSettings: Boolean(snapshot.settings || snapshot.state?.settings),
+      restoredStats: Boolean(snapshot.stats || snapshot.state?.stats),
+      restoredLogCount: storedLogs.length
+    };
+  };
+  const result = stateUpdateChain.then(run, run);
+  stateUpdateChain = result.then(() => {}, () => {});
+  return result;
 }
 
 async function notifyDirectorySwitchConfirm(fromLabel, toLabel) {
@@ -3271,8 +3455,15 @@ async function ensureCanStoreImageRecord(store, record, settings = DEFAULT_SETTI
   }
 
   const records = await store.list();
+  const currentState = await getState();
+  const otherBytes = computeOtherStorageBytes({ records, state: currentState });
+  const maxImageBytes = computeImageStorageBudget({
+    allocatedBytes: storageLimitBytes(settings),
+    logBytes: currentState.storage?.logBytes,
+    otherBytes
+  });
   const decision = shouldAllowNewImageCache(records, {
-    maxImageBytes: storageLimitBytes(settings),
+    maxImageBytes,
     protection: protectionSettings(settings)
   });
   if (!decision.allow) {
@@ -3298,12 +3489,14 @@ async function ensureCanStoreImageRecord(store, record, settings = DEFAULT_SETTI
 async function enforceImageCacheLimits(settings = DEFAULT_SETTINGS, store = null) {
   const activeStore = store ?? await createActivePreloadStore(settings);
   // 浏览历史不参与临时缓存/大小上限清理（规划 §556）。
-  let records = withoutHistoryRecords(await activeStore.list());
+  let allRecords = await activeStore.list();
+  let records = withoutHistoryRecords(allRecords);
   const openEhPageCount = await countEhGalleryReaderTabs();
   const temporaryPlan = planTemporaryCacheCleanup({ records, openEhPageCount });
   if (temporaryPlan.action === 'cleanup' && temporaryPlan.records.length > 0) {
     await activeStore.deleteMany(temporaryPlan.records);
-    records = withoutHistoryRecords(await activeStore.list());
+    allRecords = await activeStore.list();
+    records = withoutHistoryRecords(allRecords);
   }
 
   // 分配存储上限按总占用口径执行（规划 §953：临时项计入总存储空间，
@@ -3314,7 +3507,8 @@ async function enforceImageCacheLimits(settings = DEFAULT_SETTINGS, store = null
   if (Number.isFinite(allocatedBytes)) {
     const currentState = await getState();
     const logBytes = Number(currentState.storage?.logBytes) || 0;
-    maxImageBytes = Math.max(0, allocatedBytes - logBytes - computeOtherBytes(records));
+    const otherBytes = await computeOtherBytes(activeStore, allRecords, currentState);
+    maxImageBytes = computeImageStorageBudget({ allocatedBytes, logBytes, otherBytes });
   }
 
   const limitPlan = planImageCacheLimitCleanup(records, {
@@ -3709,12 +3903,20 @@ function buildFrequentWatchInput(response, message) {
   };
 }
 
-function computeOtherBytes(records = []) {
-  return records.reduce((total, record) => {
-    if (recordHasStoredImage(record)) return total;
-    const bytes = Number(record?.htmlBytes ?? record?.galleryBytes ?? record?.bytes ?? 0);
-    return total + (Number.isFinite(bytes) && bytes > 0 ? bytes : 0);
-  }, 0);
+async function computeOtherBytes(store, records = [], state = {}) {
+  let recordMetadataBytes = null;
+  if (typeof store?.measureRecordMetadataBytes === 'function') {
+    try {
+      recordMetadataBytes = await withTimeout(
+        store.measureRecordMetadataBytes(),
+        PRELOAD_CACHE_SYNC_TIMEOUT_MS,
+        null
+      );
+    } catch {
+      recordMetadataBytes = null;
+    }
+  }
+  return computeOtherStorageBytes({ records, state, recordMetadataBytes });
 }
 
 function runtimeLogKey(log) {
@@ -3739,9 +3941,10 @@ async function syncPreloadCacheState(options = {}) {
   }
 
   let summary = null;
+  let store = null;
   let records = [];
   try {
-    const store = options.store ?? await withTimeout(createActivePreloadStore(), PRELOAD_CACHE_SYNC_TIMEOUT_MS, null);
+    store = options.store ?? await withTimeout(createActivePreloadStore(), PRELOAD_CACHE_SYNC_TIMEOUT_MS, null);
     if (!store) return null;
     records = await withTimeout(store.list(), PRELOAD_CACHE_SYNC_TIMEOUT_MS, null);
     if (!Array.isArray(records)) return null;
@@ -3758,10 +3961,25 @@ async function syncPreloadCacheState(options = {}) {
 
   const current = await getState();
   const protectedSummary = summarizeProtectedStorage(records, current.settings);
-  const otherBytes = computeOtherBytes(records);
+  const usageState = {
+    ...current,
+    storage: {
+      ...current.storage,
+      imageBytes: summary.imageBytes,
+      imageRecords: summary.imageRecords,
+      metadataRecords: summary.metadataRecords,
+      cacheRecords: summary.cacheRecords,
+      readerRecords: summary.readerRecords
+    }
+  };
+  const otherBytes = await computeOtherBytes(store, records, usageState);
   const logBytes = current.storage?.logBytes ?? 0;
   const totalBytes = summary.imageBytes + logBytes + otherBytes;
-  const maxImageBytes = storageLimitBytes(current.settings);
+  const maxImageBytes = computeImageStorageBudget({
+    allocatedBytes: storageLimitBytes(current.settings),
+    logBytes,
+    otherBytes
+  });
   const cacheDecision = shouldAllowNewImageCache(records, {
     maxImageBytes,
     protection: protectionSettings(current.settings)
@@ -4054,15 +4272,26 @@ function schedulePersistRuntimeState(state) {
 
 function queueDirectoryStateSnapshot(state) {
   if (state?.settings?.storageMode !== 'directory' || !state.settings.directoryLabel) return;
+  if (directorySelectionInProgress) return;
   loadWritableDirectoryHandle()
     .then((handle) => handle ? writeDirectoryStateSnapshot(handle, state) : null)
     .catch(() => {});
 }
 
 function queueDirectoryLogsSnapshot(logs) {
+  if (directorySelectionInProgress) return;
   loadWritableDirectoryHandle()
     .then((handle) => handle ? writeDirectoryLogsSnapshot(handle, logs) : null)
     .catch(() => {});
+}
+
+async function flushActiveDirectorySnapshots(state = null) {
+  const current = state ?? await getState();
+  if (current?.settings?.storageMode !== 'directory' || !current.settings.directoryLabel) return;
+  const handle = await loadWritableDirectoryHandle();
+  if (!handle) return;
+  await writeDirectoryStateSnapshot(handle, current);
+  await writeDirectoryLogsSnapshot(handle, await readRuntimeLogs(current.settings));
 }
 
 function normalizeState(value) {
@@ -4159,7 +4388,8 @@ function normalizeSettings(settings) {
     pageOffset: normalizeNonNegativeInteger(settings.pageOffset, DEFAULT_SETTINGS.pageOffset),
     highReadThreshold: clampInteger(settings.highReadThreshold, 0, 999999, DEFAULT_SETTINGS.highReadThreshold),
     highReadGalleryThreshold: clampInteger(settings.highReadGalleryThreshold, 0, 999999, DEFAULT_SETTINGS.highReadGalleryThreshold),
-    autoPagerEnabled: settings.autoPagerEnabled === true,
+    readerCacheFirstEnabled: settings.readerCacheFirstEnabled !== false,
+    autoPagerEnabled: settings.autoPagerEnabled !== false,
     autoPagerRemain: normalizePositiveNumber(settings.autoPagerRemain, DEFAULT_SETTINGS.autoPagerRemain),
     autoPagerMaxPages: normalizePositiveInteger(settings.autoPagerMaxPages, DEFAULT_SETTINGS.autoPagerMaxPages),
     autoPagerImmediateEnabled: settings.autoPagerImmediateEnabled === true,
@@ -4913,44 +5143,6 @@ async function runUpdateCheck(sender, { reason, force }) {
     result
   }));
   return { ok: true, state, result };
-}
-
-function normalizeVersion(value) {
-  return String(value).trim().replace(/^v/i, '');
-}
-
-function compareVersions(a, b) {
-  const left = normalizeVersion(a).split('.').map((part) => Number.parseInt(part, 10) || 0);
-  const right = normalizeVersion(b).split('.').map((part) => Number.parseInt(part, 10) || 0);
-  const length = Math.max(left.length, right.length);
-
-  for (let index = 0; index < length; index += 1) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-
-  return 0;
-}
-
-function selectReleaseAsset(release) {
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const preferred = assets.find((asset) => /extension.*\.zip$/i.test(asset.name ?? ''))
-    ?? assets.find((asset) => /\.zip$/i.test(asset.name ?? ''))
-    ?? assets[0];
-  return preferred?.browser_download_url ?? release.zipball_url ?? release.html_url ?? null;
-}
-
-function isAllowedGithubDownloadUrl(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && (
-      parsed.hostname === 'github.com'
-      || parsed.hostname === 'objects.githubusercontent.com'
-      || parsed.hostname.endsWith('.githubusercontent.com')
-    );
-  } catch {
-    return false;
-  }
 }
 
 function summarizeMessage(message) {

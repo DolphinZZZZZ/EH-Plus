@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
 $iconDir = Join-Path $root 'extension/icons'
-$sourceIcon = Join-Path $iconDir 'candidates/candidate-20-dark-blue-rounded-sans.png'
+$sourceIcon = Join-Path $iconDir 'icon-1024.png'
 
 if (-not (Test-Path -LiteralPath $sourceIcon)) {
   throw "Source icon is missing: $sourceIcon"
@@ -38,7 +38,6 @@ $targets = [ordered]@{
   'icon-32.png' = 32
   'icon-48.png' = 48
   'icon-128.png' = 128
-  'icon-1024.png' = 1024
 }
 
 $source = [System.Drawing.Image]::FromFile($sourceIcon)

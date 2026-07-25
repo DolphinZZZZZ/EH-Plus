@@ -6,11 +6,11 @@ import { spawnSync } from 'node:child_process';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const extensionDir = join(root, 'extension');
 const iconDir = join(extensionDir, 'icons');
-const manifest = JSON.parse(await (await import('node:fs/promises')).readFile(join(extensionDir, 'manifest.json'), 'utf8'));
-const packageName = `EH＋-extension-v${manifest.version}`;
+const packageName = 'EH＋';
 const distDir = join(root, 'dist', packageName);
-const downloadsDir = join(process.env.USERPROFILE || '', 'Downloads', packageName);
-const zipPath = join(process.env.USERPROFILE || '', 'Downloads', `${packageName}.zip`);
+const downloadsRoot = join(process.env.USERPROFILE || '', 'Downloads');
+const downloadsDir = join(downloadsRoot, packageName);
+const zipPath = join(downloadsRoot, `${packageName}.zip`);
 
 await mkdir(iconDir, { recursive: true });
 const iconGeneration = spawnSync('pwsh', [
@@ -37,9 +37,8 @@ await rm(distDir, { recursive: true, force: true });
 await cp(extensionDir, distDir, { recursive: true });
 await cp(join(root, 'shared'), join(distDir, 'shared'), { recursive: true });
 
-// 发布包瘦身（2026-07-07）：manifest 只引用 icons/icon-16/32/48/128，
-// 候选图与 1024 源图属于设计资产，保留在源仓库并另行备份 zip 到 Downloads，
-// 不进正式包（原先让包体积多出 ~21MB）。
+// manifest 只引用 icons/icon-16/32/48/128。正式 1024 母版保留在源码中，
+// 本地候选/预览图不纳入 Git，三者均不进入运行包。
 const excludedDesignAssets = [
   join(distDir, 'icons', 'candidates'),
   join(distDir, 'icons', 'icon-1024.png'),
@@ -69,24 +68,23 @@ try {
 }
 
 await rm(zipPath, { force: true });
-const escapedDistDir = distDir.replace(/'/g, "''");
-const escapedZipPath = zipPath.replace(/'/g, "''");
 const archive = spawnSync('pwsh', [
   '-NoProfile',
   '-Command',
-  [
-    `$source = '${escapedDistDir}'`,
-    `$destination = '${escapedZipPath}'`,
-    'Compress-Archive -Path (Join-Path $source "*") -DestinationPath $destination -Force',
-    'if (-not (Test-Path -LiteralPath $destination)) { throw "zip was not created: $destination" }'
-  ].join('; ')
+  "$ErrorActionPreference = 'Stop'; $items = Get-ChildItem -LiteralPath $env:EHPLUS_ZIP_SOURCE | Select-Object -ExpandProperty FullName; Compress-Archive -LiteralPath $items -DestinationPath $env:EHPLUS_ZIP_TARGET -Force"
 ], {
-  stdio: 'inherit'
+  cwd: root,
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    EHPLUS_ZIP_SOURCE: distDir,
+    EHPLUS_ZIP_TARGET: zipPath
+  }
 });
 if (archive.status !== 0) {
-  throw new Error(`zip creation failed with exit code ${archive.status}`);
+  process.exit(archive.status ?? 1);
 }
 
 console.log(`Built extension directory: ${distDir}`);
 console.log(`Copied unpacked extension to: ${downloadsDir}`);
-console.log(`Created zip package: ${zipPath}`);
+console.log(`Created release ZIP: ${zipPath}`);

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2
+
+- Enable `Prefer local cache` and the built-in auto pager by default for new or missing settings while preserving an explicitly saved disabled state.
+- Build the fixed unpacked `EH＋` directory under `dist` and Downloads for browser loading, plus the fixed unversioned `EH＋.zip` asset for GitHub Release upload and download.
+- Fix storage accounting so image-record metadata, history/index records, runtime settings, account/Dawn/statistics/migration/cleanup state, and directory `records/` indexes contribute to “Other” usage without double-counting image bodies.
+- Apply the allocated storage limit consistently as `image budget = allocation - logs - other`, and move the completed simulation-only phase into the planning document's historical appendix.
+- Correct the default browser-storage address and profile-path guidance to use the MV3 extension origin and extension ID instead of E-Hentai/ExHentai site origins; existing cache data stays in place and requires no migration.
+- Scan an authorized custom directory on extension update and whenever it is selected again, restore its state/settings/statistics/logs, and keep its existing history and image records while migrations and future cache writes append to the same store.
+- Make the title “New version” notice ask before downloading the fixed EH＋ Release ZIP; keep the currently published legacy ZIP name compatible, reject unrelated/source assets, bind downloads to the official repository and the latest selected asset, and remember a declined release only until a different newer version appears.
+- Replace developer-specific installation paths in public documentation with portable `%USERPROFILE%` examples.
+- Keep only the adopted 1024px icon master and generated manifest sizes in published source; unused icon candidates and the applied-preview contact sheet remain local-only, and every build entrypoint excludes design-only images from release packages.
+
 ## 1.0.1
 
 - Serialized custom-directory initialization and filesystem mutations so concurrent preload writes keep every page record and do not leave new conflicting temporary files.
