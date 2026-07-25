@@ -1,5 +1,6 @@
-const FIXED_RELEASE_ZIP_PATTERN = /^EH(?:＋|\+|\.*)\.zip$/i;
-const LEGACY_RELEASE_ZIP_PATTERN = /^(?:EH(?:＋|\+|\.*)?|EH_Page_Enhancer)-?extension-v\d+(?:\.\d+){1,3}\.zip$/i;
+const FIXED_RELEASE_ZIP_PATTERN = /^EH-Plus\.zip$/i;
+const LEGACY_FIXED_RELEASE_ZIP_PATTERN = /^EH(?:\uFF0B|\+|\.*)\.zip$/i;
+const LEGACY_VERSIONED_RELEASE_ZIP_PATTERN = /^(?:EH(?:\uFF0B|\+|\.*)?|EH_Page_Enhancer)-?extension-v\d+(?:\.\d+){1,3}\.zip$/i;
 const OFFICIAL_RELEASE_DOWNLOAD_PATH = /^\/DolphinZZZZZ\/EH-Plus\/releases\/download\/[^/]+\/[^/]+$/i;
 
 export function normalizeVersion(value) {
@@ -27,7 +28,8 @@ export function selectReleaseAsset(release) {
   })?.browser_download_url ?? null;
 
   return findDownload(FIXED_RELEASE_ZIP_PATTERN)
-    ?? findDownload(LEGACY_RELEASE_ZIP_PATTERN);
+    ?? findDownload(LEGACY_FIXED_RELEASE_ZIP_PATTERN)
+    ?? findDownload(LEGACY_VERSIONED_RELEASE_ZIP_PATTERN);
 }
 
 export function isAllowedGithubDownloadUrl(url) {

@@ -1,6 +1,6 @@
 function bootstrapEHPlus() {
   bootstrapEHPlusAsync().catch((error) => {
-    console.error('[EH＋] bootstrap failed', error);
+    console.error('[EH-Plus] bootstrap failed', error);
   });
 }
 
@@ -53,7 +53,7 @@ async function bootstrapEHPlusAsync() {
         window.postMessage({
           ok: false,
           type: 'EHPLUS_COOPERATIVE_CACHE_RESPONSE',
-          source: 'EH＋',
+          source: 'EH-Plus',
           requestId,
           bridge: 'page',
           hit: false,
@@ -181,7 +181,7 @@ const COOPERATIVE_CACHE_QUERY_TYPE = 'EHPLUS_COOPERATIVE_CACHE_QUERY';
 const INTERNAL_CACHE_QUERY_TYPE = 'EHPLUS_INTERNAL_CACHE_QUERY';
 const OWN_AUTOPAGER_STATUS_TYPE = 'EHPLUS_REPORT_OWN_AUTOPAGER_STATUS';
 const EXTERNAL_IMAGE_CACHE_FILL_TYPE = 'EHPLUS_EXTERNAL_IMAGE_CACHE_FILL';
-const LOCAL_CACHE_CONSUMER_REQUESTED_BY = 'EH＋-content';
+const LOCAL_CACHE_CONSUMER_REQUESTED_BY = 'EH-Plus-content';
 const LOCAL_CACHE_GALLERY_LIMIT = 48;
 const LOCAL_READER_CACHE_FIRST_SOFT_TIMEOUT_MS = 5000;
 const LOCAL_READER_CACHE_FIRST_HARD_TIMEOUT_MS = 20000;
@@ -2689,7 +2689,7 @@ function applyCachedImage(img, url, context) {
 }
 
 // 与 MAIN world（reader-cache-first-main.js 的 isOwnAutoPagerActive）对齐：
-// 只识别 EH＋ 内置自动翻页自己的 DOM 痕迹，内置翻页激活时 isolated 侧的
+// 只识别 EH-Plus 内置自动翻页自己的 DOM 痕迹，内置翻页激活时 isolated 侧的
 // DNR 网络门与缓存查询同样让位（规划 2026-07-06 双 world 协调）。
 function isAutoPagerCompatibilityActive() {
   return hasBuiltInAutoPagerDom();
@@ -2773,7 +2773,7 @@ const DEFAULT_LOG_DISPLAY_FIELDS = {
 
 const I18N = {
   'zh-CN': {
-    title: 'EH＋',
+    title: 'EH-Plus',
     show: '展开',
     hide: '收起',
     settings: '设置',
@@ -2840,7 +2840,7 @@ const I18N = {
     autoPagerImmediatePages: '立即翻页页数',
     autoPagerSeparatorEnabled: '显示分隔符',
     autoPagerAplus: '翻页后提前准备下一页',
-    autoPagerEnabledTip: '开启后，EH＋在 /s/ 阅读页按 Super-preloader 的 EH/EX 规则自动拼接下一页；在 /g/ 画廊页自动拼接下一分页的缩略图。',
+    autoPagerEnabledTip: '开启后，EH-Plus在 /s/ 阅读页按 Super-preloader 的 EH/EX 规则自动拼接下一页；在 /g/ 画廊页自动拼接下一分页的缩略图。',
     autoPagerRemainTip: '页面剩余高度小于视窗高度的这个倍数时触发翻页。',
     autoPagerMaxPagesTip: '当前页面最多自动拼接的后续页数。',
     autoPagerImmediateTip: '页面加载后立即自动拼接指定页数。',
@@ -3044,7 +3044,7 @@ const I18N = {
     dawnCheckedOn: '{date}已签到',
     dawnAlreadyClaimed: '今日已签到',
     resetSuccess: '已成功重置限额',
-    aboutTitle: '关于 EH＋',
+    aboutTitle: '关于 EH-Plus',
     currentVersion: '当前版本',
     githubSource: '项目地址',
     updateBadge: '有新版本',
@@ -3068,7 +3068,7 @@ const I18N = {
     downloadBlocked: '下载地址不是允许的 GitHub Release 地址'
   },
   'en-US': {
-    title: 'EH＋',
+    title: 'EH-Plus',
     show: 'Expand',
     hide: 'Collapse',
     settings: 'Settings',
@@ -3108,7 +3108,7 @@ const I18N = {
     directoryAuthorizationOpened: 'Directory authorization window opened. Confirm the directory there.',
     directoryAuthorizationRequiredFallback: '{label} (reauthorization required; browser default storage is temporarily active)',
     directoryAuthorizationReminderTitle: 'Custom storage needs reauthorization',
-    directoryAuthorizationReminderBody: 'EH＋ temporarily fell back to browser default storage. The custom directory preference is preserved; click the storage address to reauthorize it.',
+    directoryAuthorizationReminderBody: 'EH-Plus temporarily fell back to browser default storage. The custom directory preference is preserved; click the storage address to reauthorize it.',
     directoryMigrationAccepted: 'Started migration from the old directory',
     directoryMigrationSkipped: 'Directory switched without migrating old data',
     migrateDirectoryConfirm: 'Migrate {from} to {to}?',
@@ -3135,7 +3135,7 @@ const I18N = {
     autoPagerImmediatePages: 'Immediate page count',
     autoPagerSeparatorEnabled: 'Show separator',
     autoPagerAplus: 'Prepare next page after append',
-    autoPagerEnabledTip: 'When enabled, EH＋ appends the next /s/ reader page using Super-preloader EH/EX rules, and appends the next thumbnail page on /g/ gallery pages.',
+    autoPagerEnabledTip: 'When enabled, EH-Plus appends the next /s/ reader page using Super-preloader EH/EX rules, and appends the next thumbnail page on /g/ gallery pages.',
     autoPagerRemainTip: 'Append when the remaining page height is below this multiple of the viewport height.',
     autoPagerMaxPagesTip: 'Maximum appended pages for the current page.',
     autoPagerImmediateTip: 'Append this many pages immediately after the reader page loads.',
@@ -3339,7 +3339,7 @@ const I18N = {
     dawnCheckedOn: 'Checked on {date}',
     dawnAlreadyClaimed: 'Already checked today',
     resetSuccess: 'Image limit reset succeeded',
-    aboutTitle: 'About EH＋',
+    aboutTitle: 'About EH-Plus',
     currentVersion: 'Current version',
     githubSource: 'Project URL',
     updateBadge: 'New version',
@@ -3504,7 +3504,7 @@ async function readStoredPanelState() {
 
 function buildInitialPanelFallbackState() {
   return {
-    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.0.2',
+    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.0.3',
     runtime: {
       owner: 'extension'
     },
@@ -3564,7 +3564,7 @@ function buildInitialPanelFallbackState() {
     migration: {},
     cleanup: {},
     about: {
-      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.0.2'
+      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.0.3'
     },
     logs: [],
     __ehplusPanelBootstrapOnly: true
@@ -3617,7 +3617,7 @@ function createPanel(state) {
         <input type="checkbox" data-role="reader-cache-first" ${checked(settings.readerCacheFirstEnabled === true)}>
       </label>`;
   const autoPagerToggle = `
-      <label class="ehplus-setting" data-extension-only="true" data-i18n-title="autoPagerEnabledTip" title="开启后，EH＋在 /s/ 阅读页按 Super-preloader 的 EH/EX 规则自动拼接下一页；在 /g/ 画廊页自动拼接下一分页的缩略图。">
+      <label class="ehplus-setting" data-extension-only="true" data-i18n-title="autoPagerEnabledTip" title="开启后，EH-Plus在 /s/ 阅读页按 Super-preloader 的 EH/EX 规则自动拼接下一页；在 /g/ 画廊页自动拼接下一分页的缩略图。">
         <span data-i18n="autoPagerEnabled">启用自动翻页</span>
         <input type="checkbox" data-role="auto-pager" ${checked(settings.autoPagerEnabled === true)}>
       </label>`;
@@ -3628,7 +3628,7 @@ function createPanel(state) {
   panel.innerHTML = `
     <div class="ehplus-head">
       <span class="ehplus-dot" data-role="dot"></span>
-      <span class="ehplus-title" data-i18n="title">EH＋</span>
+      <span class="ehplus-title" data-i18n="title">EH-Plus</span>
       <button type="button" class="ehplus-update-badge" data-action="title-update" data-i18n="updateBadge" hidden>有新版本</button>
       <button type="button" class="ehplus-headbtn" data-action="toggle" data-i18n="${panel.dataset.collapsed === 'true' ? 'show' : 'hide'}" aria-label="展开或收起浮窗">收起</button>
     </div>
@@ -3781,7 +3781,7 @@ ${autoPagerToggle}
               <path fill="currentColor" d="M8 0C3.58 0 0 3.67 0 8.2c0 3.63 2.29 6.7 5.47 7.79.4.08.55-.18.55-.39 0-.19-.01-.84-.01-1.53-2.01.38-2.53-.5-2.69-.96-.09-.24-.48-.96-.82-1.16-.28-.15-.68-.53-.01-.54.63-.01 1.08.59 1.23.84.72 1.24 1.87.89 2.33.68.07-.53.28-.89.51-1.09-1.78-.21-3.64-.91-3.64-4.03 0-.89.31-1.62.82-2.19-.08-.21-.36-1.04.08-2.16 0 0 .67-.22 2.2.84A7.42 7.42 0 0 1 8 4.03c.68 0 1.36.09 2 .27 1.53-1.06 2.2-.84 2.2-.84.44 1.12.16 1.95.08 2.16.51.57.82 1.3.82 2.19 0 3.13-1.87 3.82-3.65 4.03.29.26.54.76.54 1.53 0 1.1-.01 1.99-.01 2.26 0 .21.15.47.55.39A8.12 8.12 0 0 0 16 8.2C16 3.67 12.42 0 8 0Z"/>
             </svg>
           </span>
-          <strong data-i18n="aboutTitle">关于 EH＋</strong>
+          <strong data-i18n="aboutTitle">关于 EH-Plus</strong>
         </div>
         <div class="ehplus-kv" data-role="about-summary"></div>
         <div class="ehplus-inline-actions">

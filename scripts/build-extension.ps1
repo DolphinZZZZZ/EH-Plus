@@ -2,7 +2,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
-$packageName = 'EH' + [char]0xFF0B
+$packageName = 'EH-Plus'
 $distRoot = Join-Path $root 'dist'
 $distDir = Join-Path $distRoot $packageName
 $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'

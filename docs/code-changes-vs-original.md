@@ -1,4 +1,4 @@
-# EH＋：原代码 vs 现版改动对照
+# EH-Plus：原代码 vs 现版改动对照
 
 **对比基准：** 审查时的「原代码」= `Downloads\EH_Page_Enhancer-extension-v0.1.0`（20 个文件、无 `shared/`、无 `icons/`）。
 
