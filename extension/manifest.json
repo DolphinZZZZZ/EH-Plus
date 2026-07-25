@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "EH＋",
-  "version": "1.0.2",
+  "name": "EH-Plus",
+  "version": "1.0.3",
   "description": "EH的网页增强插件",
   "icons": {
     "16": "icons/icon-16.png",
@@ -27,7 +27,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "EH＋",
+    "default_title": "EH-Plus",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

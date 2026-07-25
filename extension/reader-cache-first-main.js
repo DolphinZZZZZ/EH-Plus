@@ -28,7 +28,7 @@
   }
 
   // 第三方翻页插件检测已废止（规划 2026-07-06）：不再探测 Super-preloader /
-  // Pagetual / AutoPagerize / Infy Scroll 的 DOM 痕迹，只识别 EH＋ 内置自动翻页
+  // Pagetual / AutoPagerize / Infy Scroll 的 DOM 痕迹，只识别 EH-Plus 内置自动翻页
   // 自己插入的 data-ehplus-autopager 标记（插入页根节点与分隔条都会带该属性）。
   const OWN_AUTOPAGER_SELECTOR = '[data-ehplus-autopager]';
 

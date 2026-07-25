@@ -19,7 +19,7 @@ const I18N = {
     noGalleryUrl: '缺少画廊链接',
     pagesUnit: '{pages} 页',
     loadFailed: '读取浏览历史失败：{message}',
-    documentTitle: '浏览历史 - EH＋'
+    documentTitle: '浏览历史 - EH-Plus'
   },
   'en-US': {
     pageTitle: 'Browsing History',
@@ -41,7 +41,7 @@ const I18N = {
     noGalleryUrl: 'No gallery link recorded',
     pagesUnit: '{pages} pages',
     loadFailed: 'Failed to load browsing history: {message}',
-    documentTitle: 'Browsing History - EH＋'
+    documentTitle: 'Browsing History - EH-Plus'
   }
 };
 

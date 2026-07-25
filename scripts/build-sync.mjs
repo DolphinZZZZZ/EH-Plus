@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const packageName = 'EH＋';
+const packageName = 'EH-Plus';
 const distDir = join(root, 'dist', packageName);
 const downloadsRoot = join(process.env.USERPROFILE || '', 'Downloads');
 const downloadsDir = join(downloadsRoot, packageName);

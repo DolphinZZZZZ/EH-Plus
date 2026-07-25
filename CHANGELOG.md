@@ -1,14 +1,20 @@
 # Changelog
 
+## 1.0.3
+
+- Rename the visible project branding, unpacked build directory, and Release archive to `EH-Plus`, keeping the former full-width-plus mark only in the icon artwork.
+- Prefer the fixed `EH-Plus.zip` Release asset while retaining download compatibility with already-published legacy asset names.
+- Document that an existing 1.0.2 installation cannot discover a Release containing only the newly named asset, so the first renamed release requires a manual download unless a one-time legacy alias is also attached.
+
 ## 1.0.2
 
 - Enable `Prefer local cache` and the built-in auto pager by default for new or missing settings while preserving an explicitly saved disabled state.
-- Build the fixed unpacked `EH＋` directory under `dist` and Downloads for browser loading, plus the fixed unversioned `EH＋.zip` asset for GitHub Release upload and download.
+- Build a fixed unpacked directory under `dist` and Downloads for browser loading, plus a fixed unversioned ZIP asset for GitHub Release upload and download.
 - Fix storage accounting so image-record metadata, history/index records, runtime settings, account/Dawn/statistics/migration/cleanup state, and directory `records/` indexes contribute to “Other” usage without double-counting image bodies.
 - Apply the allocated storage limit consistently as `image budget = allocation - logs - other`, and move the completed simulation-only phase into the planning document's historical appendix.
 - Correct the default browser-storage address and profile-path guidance to use the MV3 extension origin and extension ID instead of E-Hentai/ExHentai site origins; existing cache data stays in place and requires no migration.
 - Scan an authorized custom directory on extension update and whenever it is selected again, restore its state/settings/statistics/logs, and keep its existing history and image records while migrations and future cache writes append to the same store.
-- Make the title “New version” notice ask before downloading the fixed EH＋ Release ZIP; keep the currently published legacy ZIP name compatible, reject unrelated/source assets, bind downloads to the official repository and the latest selected asset, and remember a declined release only until a different newer version appears.
+- Make the title “New version” notice ask before downloading the fixed Release ZIP; keep the currently published legacy ZIP name compatible, reject unrelated/source assets, bind downloads to the official repository and the latest selected asset, and remember a declined release only until a different newer version appears.
 - Replace developer-specific installation paths in public documentation with portable `%USERPROFILE%` examples.
 - Keep only the adopted 1024px icon master and generated manifest sizes in published source; unused icon candidates and the applied-preview contact sheet remain local-only, and every build entrypoint excludes design-only images from release packages.
 
@@ -21,10 +27,10 @@
 
 ## 1.0.0
 
-- Renamed the project from `EH_Page_Enhancer` to `EH＋` across package names, build artifact names, display strings, and license attribution.
+- Renamed the project from `EH_Page_Enhancer` to the former full-width-plus branding across package names, build artifact names, display strings, and license attribution.
 - Unified all protocol and storage naming on the `ehplus` stem before the first public release: message types `EHPE_*` → `EHPLUS_*`, storage keys `ehpe_*` → `ehplus_*`, IndexedDB names `ehp-preload-cache` → `ehplus-preload-cache` and `ehpe-directory-storage` → `ehplus-directory-storage`, CSS prefix `ehp-` → `ehplus-`, DOM markers `data-ehpe-*` → `data-ehplus-*`, alarm names `ehpe-*` → `ehplus-*`. Pre-1.0 test data (old preload cache, settings, and directory authorization) is not migrated; old `ehpe_*` storage keys are removed on install and cooperative-cache consumers must switch to the new message names.
-- First version prepared for GitHub release; build outputs now use the `EH＋-extension-v<version>` package name.
-- Configured the in-extension project link and GitHub Releases update API for `EH＋`.
+- First version prepared for GitHub release; build outputs used a versioned package name at that time.
+- Configured the in-extension project link and GitHub Releases update API for the `EH-Plus` repository.
 - Built-in auto-pager stops at the real last page instead of re-appending it in a loop: both `/s/` and `/g/` controllers track already-inserted page keys/URLs and treat a repeated next link as the end.
 - Scroll-triggered auto-paging now appends the configured immediate-pages count per trigger instead of a fixed default.
 - Cleanup "older than N days" for images now strips only image bodies (IndexedDB blobs or directory image files) and keeps page metadata and statistics; size-limit eviction and the new-image write gate exempt protected images, and the allocated-storage cap is enforced against total occupancy (images + logs + other).

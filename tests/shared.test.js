@@ -103,7 +103,7 @@ import { imageCleanupZeroDayMessage, parseNonNegativeIntegerDays } from '../shar
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('release version 1.0.2 stays synchronized across metadata and runtime surfaces', async () => {
+test('release version 1.0.3 stays synchronized across metadata and runtime surfaces', async () => {
   const [packageJson, manifest, serviceWorker, contentScript, popupScript, popupHtml] = await Promise.all([
     readFile(join(root, 'package.json'), 'utf8').then(JSON.parse),
     readFile(join(root, 'extension', 'manifest.json'), 'utf8').then(JSON.parse),
@@ -113,34 +113,69 @@ test('release version 1.0.2 stays synchronized across metadata and runtime surfa
     readFile(join(root, 'extension', 'popup.html'), 'utf8')
   ]);
 
-  assert.equal(packageJson.version, '1.0.2');
+  assert.equal(packageJson.version, '1.0.3');
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(packageJson.description, 'Official 1.0.2 build for EH＋.');
+  assert.equal(packageJson.description, 'Official 1.0.3 build for EH-Plus.');
+  assert.equal(manifest.name, 'EH-Plus');
+  assert.equal(manifest.action.default_title, 'EH-Plus');
   assert.match(serviceWorker, /const EXTENSION_VERSION = chrome\.runtime\.getManifest\(\)\.version;/);
   assert.match(serviceWorker, /function normalizeState\(value\)[\s\S]*?extensionVersion: EXTENSION_VERSION,/);
   assert.match(serviceWorker, /currentVersion: EXTENSION_VERSION,/);
-  assert.equal((contentScript.match(/\?\? '1\.0\.2'/g) ?? []).length, 2);
+  assert.equal((contentScript.match(/\?\? '1\.0\.3'/g) ?? []).length, 2);
   assert.equal((popupScript.match(/mode: chrome\.runtime\.getManifest\(\)\.version/g) ?? []).length, 2);
-  assert.match(popupHtml, /data-i18n="mode">1\.0\.2<\/p>/);
+  assert.match(popupHtml, /data-i18n="mode">1\.0\.3<\/p>/);
 });
 
-test('build entrypoints use one fixed EH＋ folder and create one fixed Release ZIP', async () => {
+test('build entrypoints use one fixed EH-Plus folder and create one fixed Release ZIP', async () => {
   const [buildAll, buildSync, buildPowerShell] = await Promise.all([
     readFile(join(root, 'scripts', 'build-all.mjs'), 'utf8'),
     readFile(join(root, 'scripts', 'build-sync.mjs'), 'utf8'),
     readFile(join(root, 'scripts', 'build-extension.ps1'), 'utf8')
   ]);
 
-  assert.match(buildAll, /const packageName = 'EH＋';/);
-  assert.match(buildSync, /const packageName = 'EH＋';/);
-  assert.match(buildPowerShell, /\$packageName = 'EH' \+ \[char\]0xFF0B/);
+  assert.match(buildAll, /const packageName = 'EH-Plus';/);
+  assert.match(buildSync, /const packageName = 'EH-Plus';/);
+  assert.match(buildPowerShell, /\$packageName = 'EH-Plus'/);
   assert.doesNotMatch(buildPowerShell, /generate-icons\.ps1'\)\r?\nif \(\$LASTEXITCODE -ne 0\)/);
 
   const buildSources = [buildAll, buildSync, buildPowerShell].join('\n');
-  assert.doesNotMatch(buildSources, /EH＋-extension-v/);
+  assert.doesNotMatch(buildSources, /EH-Plus-extension-v/);
   assert.equal((buildSources.match(/\bzipPath\b/g) ?? []).length >= 3, true);
   assert.equal((buildSources.match(/Compress-Archive/g) ?? []).length >= 3, true);
   assert.equal((buildSources.match(/Created release ZIP/g) ?? []).length >= 3, true);
+});
+
+test('textual project branding uses EH-Plus and reserves the old glyph for icon artwork', async () => {
+  const textFiles = [
+    'README.md',
+    'CHANGELOG.md',
+    'LICENSE',
+    'package.json',
+    'docs/code-changes-vs-original.md',
+    'docs/PHASE_1_LOCAL_TEST.md',
+    'docs/v1.1-adversarial-review.md',
+    'extension/README.md',
+    'extension/content-script.js',
+    'extension/cooperative-cache-api.js',
+    'extension/directory-picker.html',
+    'extension/history.html',
+    'extension/history.js',
+    'extension/manifest.json',
+    'extension/popup.html',
+    'extension/reader-cache-first-main.js',
+    'extension/service-worker.js',
+    'scripts/build-all.mjs',
+    'scripts/build-sync.mjs',
+    'scripts/build-extension.ps1',
+    'shared/release-update.js',
+    'tests/shared.test.js'
+  ];
+  const oldBrand = `EH${String.fromCodePoint(0xff0b)}`;
+
+  for (const file of textFiles) {
+    const source = await readFile(join(root, ...file.split('/')), 'utf8');
+    assert.equal(source.includes(oldBrand), false, `${file} still contains the old textual brand`);
+  }
 });
 
 test('published icon workflow uses only the formal icon source and excludes design drafts', async () => {
@@ -166,36 +201,41 @@ test('published icon workflow uses only the formal icon source and excludes desi
   assert.match(gitignore, /^extension\/icons\/icon-applied-preview\.png$/m);
 });
 
-test('release update helpers compare versions and select only the EH＋ Release ZIP', () => {
-  const fixedUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.2/EH.zip';
-  const legacyUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.1/EH.-extension-v1.0.1.zip';
-  const otherRepositoryUrl = 'https://github.com/example/EH-Plus/releases/download/v1.0.2/EH.zip';
+test('release update helpers prefer EH-Plus.zip and retain existing Release compatibility', () => {
+  const fixedUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.3/EH-Plus.zip';
+  const normalizedLegacyUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.2/EH.zip';
+  const versionedLegacyUrl = 'https://github.com/DolphinZZZZZ/EH-Plus/releases/download/v1.0.1/EH.-extension-v1.0.1.zip';
+  const otherRepositoryUrl = 'https://github.com/example/EH-Plus/releases/download/v1.0.3/EH-Plus.zip';
 
   assert.equal(compareVersions('v1.0.1', '1.0.1'), 0);
-  assert.equal(compareVersions('v1.0.2', '1.0.1') > 0, true);
+  assert.equal(compareVersions('v1.0.3', '1.0.2') > 0, true);
   assert.equal(selectReleaseAsset({
     assets: [
       { name: 'source-docs.zip', browser_download_url: 'https://github.com/example/source-docs.zip' },
-      { name: 'EH.zip', browser_download_url: fixedUrl }
+      { name: 'EH.zip', browser_download_url: normalizedLegacyUrl },
+      { name: 'EH-Plus.zip', browser_download_url: fixedUrl }
     ],
-    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'
+    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.3'
   }), fixedUrl);
   assert.equal(selectReleaseAsset({
-    assets: [{ name: 'EH.-extension-v1.0.1.zip', browser_download_url: legacyUrl }]
-  }), legacyUrl);
+    assets: [{ name: 'EH.zip', browser_download_url: normalizedLegacyUrl }]
+  }), normalizedLegacyUrl);
+  assert.equal(selectReleaseAsset({
+    assets: [{ name: 'EH.-extension-v1.0.1.zip', browser_download_url: versionedLegacyUrl }]
+  }), versionedLegacyUrl);
   assert.equal(selectReleaseAsset({
     assets: [{ name: 'source-docs.zip', browser_download_url: 'https://github.com/example/source-docs.zip' }],
-    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'
+    zipball_url: 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.3'
   }), null);
   assert.equal(selectReleaseAsset({
-    assets: [{ name: 'EH.zip', browser_download_url: otherRepositoryUrl }]
+    assets: [{ name: 'EH-Plus.zip', browser_download_url: otherRepositoryUrl }]
   }), null);
   assert.equal(selectReleaseAsset({ assets: [] }), null);
   assert.equal(isAllowedGithubDownloadUrl(fixedUrl), true);
   assert.equal(isAllowedGithubDownloadUrl(otherRepositoryUrl), false);
   assert.equal(isAllowedGithubDownloadUrl(`${fixedUrl}?download=1`), false);
-  assert.equal(isAllowedGithubDownloadUrl('https://objects.githubusercontent.com/release-assets/EH.zip'), false);
-  assert.equal(isAllowedGithubDownloadUrl('https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.2'), false);
+  assert.equal(isAllowedGithubDownloadUrl('https://objects.githubusercontent.com/release-assets/EH-Plus.zip'), false);
+  assert.equal(isAllowedGithubDownloadUrl('https://api.github.com/repos/DolphinZZZZZ/EH-Plus/zipball/v1.0.3'), false);
   assert.equal(isSelectedReleaseDownloadUrl(fixedUrl, {
     ok: true,
     updateAvailable: true,
@@ -206,7 +246,7 @@ test('release update helpers compare versions and select only the EH＋ Release 
     updateAvailable: false,
     downloadUrl: fixedUrl
   }), false);
-  assert.equal(isSelectedReleaseDownloadUrl(legacyUrl, {
+  assert.equal(isSelectedReleaseDownloadUrl(normalizedLegacyUrl, {
     ok: true,
     updateAvailable: true,
     downloadUrl: fixedUrl

@@ -146,7 +146,7 @@ const DEFAULT_LOG_DISPLAY_FIELDS = {
   logUsage: true,
   logRows: true
 };
-const GITHUB_REPOSITORY_NAME = 'EH＋';
+const GITHUB_REPOSITORY_NAME = 'EH-Plus';
 const GITHUB_REPOSITORY_URL = 'https://github.com/DolphinZZZZZ/EH-Plus';
 const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/DolphinZZZZZ/EH-Plus/releases/latest';
 const GITHUB_RELEASES_PAGE_URL = 'https://github.com/DolphinZZZZZ/EH-Plus/releases';
@@ -1785,7 +1785,7 @@ async function handleExternalMessage(message, sender) {
 async function handleCooperativeCacheQuery(message, sender) {
   const statsMode = resolveCooperativeStatsMode(message);
   const shouldFastRespond = message?.fastResponse === true
-    && message?.requestedBy === 'EH＋-content';
+    && message?.requestedBy === 'EH-Plus-content';
   if (shouldFastRespond) {
     const startedAt = Date.now();
     const fastCache = cooperativeCacheRecords.length > 0
@@ -1846,7 +1846,7 @@ async function handleCooperativeCacheQuery(message, sender) {
 // - hit-only：访问已由页面会话计数（/s/ cache-first 主图查询），这里只补命中。
 // - full：读取尝试与命中都计（外部 API、自动翻页拼接页等独立图片访问）。
 function resolveCooperativeStatsMode(message) {
-  const fromContent = message?.requestedBy === 'EH＋-content';
+  const fromContent = message?.requestedBy === 'EH-Plus-content';
   if (!fromContent) return 'full';
   if (message?.countStats === false) return 'none';
   if (message?.statsScope === 'hit-only') return 'hit-only';
@@ -1894,7 +1894,7 @@ async function handleInternalCacheQuery(message, sender) {
   return handleCooperativeCacheQuery({
     ...message,
     type: COOPERATIVE_CACHE_QUERY_TYPE,
-    requestedBy: 'EH＋-content',
+    requestedBy: 'EH-Plus-content',
     // 内部查询默认不计统计；调用方明确要求时（如 /s/ 拼接页）按完整口径计。
     countStats: message?.countStats === true,
     fastResponse: true
@@ -4115,8 +4115,8 @@ async function handleOwnAutoPagerStatus(message, sender) {
       event: 'autopager.own',
       action: 'update-own-autopager-status',
       message: result.report.continuing
-        ? 'EH＋自动翻页仍会继续拼接页面，主动预加载已暂停'
-        : 'EH＋自动翻页不再继续拼接页面，主动预加载可继续',
+        ? 'EH-Plus自动翻页仍会继续拼接页面，主动预加载已暂停'
+        : 'EH-Plus自动翻页不再继续拼接页面，主动预加载可继续',
       sender,
       context: {
         url: result.report.url,
