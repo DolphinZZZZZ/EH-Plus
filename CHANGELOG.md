@@ -10,6 +10,7 @@
 - Scan an authorized custom directory on extension update and whenever it is selected again, restore its state/settings/statistics/logs, and keep its existing history and image records while migrations and future cache writes append to the same store.
 - Make the title “New version” notice ask before downloading the fixed EH＋ Release ZIP; keep the currently published legacy ZIP name compatible, reject unrelated/source assets, bind downloads to the official repository and the latest selected asset, and remember a declined release only until a different newer version appears.
 - Replace developer-specific installation paths in public documentation with portable `%USERPROFILE%` examples.
+- Keep only the adopted 1024px icon master and generated manifest sizes in published source; unused icon candidates and the applied-preview contact sheet remain local-only, and every build entrypoint excludes design-only images from release packages.
 
 ## 1.0.1
 

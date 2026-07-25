@@ -19,16 +19,24 @@ function Reset-Directory {
 }
 
 & (Join-Path $root 'scripts/generate-icons.ps1')
-if ($LASTEXITCODE -ne 0) {
-  node (Join-Path $root 'scripts/generate-icons.mjs')
-  if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
-}
 
 Reset-Directory -Path $distDir
 Get-ChildItem -LiteralPath (Join-Path $root 'extension') | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination $distDir -Recurse -Force
 }
 Copy-Item -LiteralPath (Join-Path $root 'shared') -Destination (Join-Path $distDir 'shared') -Recurse -Force
+
+$excludedDesignAssets = @(
+  (Join-Path $distDir 'icons/candidates'),
+  (Join-Path $distDir 'icons/icon-1024.png'),
+  (Join-Path $distDir 'icons/icon-applied-preview.png')
+)
+foreach ($excluded in $excludedDesignAssets) {
+  if (Test-Path -LiteralPath $excluded) {
+    Remove-Item -LiteralPath $excluded -Recurse -Force
+  }
+}
+
 $serviceWorkerPath = Join-Path $distDir 'service-worker.js'
 (Get-Content -LiteralPath $serviceWorkerPath -Raw).Replace('../shared/', './shared/') | Set-Content -LiteralPath $serviceWorkerPath -NoNewline
 

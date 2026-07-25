@@ -134,12 +134,36 @@ test('build entrypoints use one fixed EH＋ folder and create one fixed Release 
   assert.match(buildAll, /const packageName = 'EH＋';/);
   assert.match(buildSync, /const packageName = 'EH＋';/);
   assert.match(buildPowerShell, /\$packageName = 'EH' \+ \[char\]0xFF0B/);
+  assert.doesNotMatch(buildPowerShell, /generate-icons\.ps1'\)\r?\nif \(\$LASTEXITCODE -ne 0\)/);
 
   const buildSources = [buildAll, buildSync, buildPowerShell].join('\n');
   assert.doesNotMatch(buildSources, /EH＋-extension-v/);
   assert.equal((buildSources.match(/\bzipPath\b/g) ?? []).length >= 3, true);
   assert.equal((buildSources.match(/Compress-Archive/g) ?? []).length >= 3, true);
   assert.equal((buildSources.match(/Created release ZIP/g) ?? []).length >= 3, true);
+});
+
+test('published icon workflow uses only the formal icon source and excludes design drafts', async () => {
+  const [generator, buildAll, buildSync, buildPowerShell, gitignore] = await Promise.all([
+    readFile(join(root, 'scripts', 'generate-icons.ps1'), 'utf8'),
+    readFile(join(root, 'scripts', 'build-all.mjs'), 'utf8'),
+    readFile(join(root, 'scripts', 'build-sync.mjs'), 'utf8'),
+    readFile(join(root, 'scripts', 'build-extension.ps1'), 'utf8'),
+    readFile(join(root, '.gitignore'), 'utf8')
+  ]);
+
+  assert.match(generator, /\$sourceIcon = Join-Path \$iconDir 'icon-1024\.png'/);
+  assert.doesNotMatch(generator, /icons[/\\]candidates|candidates[/\\]candidate-/);
+  assert.doesNotMatch(generator, /'icon-1024\.png'\s*=\s*1024/);
+
+  for (const buildSource of [buildAll, buildSync, buildPowerShell]) {
+    assert.match(buildSource, /icons?[',)]*,?\s*['"]?candidates|icons[/\\]candidates/);
+    assert.match(buildSource, /icon-1024\.png/);
+    assert.match(buildSource, /icon-applied-preview\.png/);
+  }
+
+  assert.match(gitignore, /^extension\/icons\/candidates\/$/m);
+  assert.match(gitignore, /^extension\/icons\/icon-applied-preview\.png$/m);
 });
 
 test('release update helpers compare versions and select only the EH＋ Release ZIP', () => {

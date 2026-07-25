@@ -37,9 +37,8 @@ await rm(distDir, { recursive: true, force: true });
 await cp(extensionDir, distDir, { recursive: true });
 await cp(join(root, 'shared'), join(distDir, 'shared'), { recursive: true });
 
-// 发布包瘦身（2026-07-07）：manifest 只引用 icons/icon-16/32/48/128，
-// 候选图与 1024 源图属于设计资产，保留在源仓库并另行备份 zip 到 Downloads，
-// 不进正式包（原先让包体积多出 ~21MB）。
+// manifest 只引用 icons/icon-16/32/48/128。正式 1024 母版保留在源码中，
+// 本地候选/预览图不纳入 Git，三者均不进入运行包。
 const excludedDesignAssets = [
   join(distDir, 'icons', 'candidates'),
   join(distDir, 'icons', 'icon-1024.png'),

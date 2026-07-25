@@ -37,6 +37,15 @@ resetDir(distDir);
 copyTree(join(root, 'extension'), distDir);
 copyTree(join(root, 'shared'), join(distDir, 'shared'));
 
+const excludedDesignAssets = [
+  join(distDir, 'icons', 'candidates'),
+  join(distDir, 'icons', 'icon-1024.png'),
+  join(distDir, 'icons', 'icon-applied-preview.png')
+];
+for (const excluded of excludedDesignAssets) {
+  rmSync(excluded, { recursive: true, force: true });
+}
+
 const serviceWorkerPath = join(distDir, 'service-worker.js');
 const serviceWorkerSource = readFileSync(serviceWorkerPath, 'utf8').replaceAll('../shared/', './shared/');
 writeFileSync(serviceWorkerPath, serviceWorkerSource, 'utf8');
