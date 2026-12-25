@@ -20,6 +20,21 @@ export function compareVersions(a, b) {
   return 0;
 }
 
+export function reconcileCachedUpdateCheck(result, currentVersion) {
+  if (!result || typeof result !== 'object') return null;
+
+  const normalizedCurrentVersion = normalizeVersion(currentVersion);
+  const normalizedLatestVersion = normalizeVersion(result.latestVersion ?? '');
+  return {
+    ...result,
+    currentVersion: normalizedCurrentVersion,
+    latestVersion: normalizedLatestVersion || null,
+    updateAvailable: result.ok === true
+      && Boolean(normalizedLatestVersion)
+      && compareVersions(normalizedLatestVersion, normalizedCurrentVersion) > 0
+  };
+}
+
 export function selectReleaseAsset(release) {
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const findDownload = (pattern) => assets.find((asset) => {

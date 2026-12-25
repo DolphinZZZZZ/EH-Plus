@@ -101,7 +101,7 @@ export function shouldShowDirectoryAuthorizationNotice(runtime = {}) {
       > Math.max(0, Number(runtime.directoryAuthorizationNoticeDismissedIncident) || 0);
 }
 
-export async function createDirectoryPreloadStore(rootHandle) {
+export async function createDirectoryPreloadStore(rootHandle, { initialize = true } = {}) {
   if (!isDirectoryHandle(rootHandle)) {
     throw new TypeError('directory handle required');
   }
@@ -109,7 +109,7 @@ export async function createDirectoryPreloadStore(rootHandle) {
   await recordsDir.getDirectoryHandle(RECORDS_GID_DIR, { create: true });
   await recordsDir.getDirectoryHandle(RECORDS_URL_DIR, { create: true });
   const imagesDir = await rootHandle.getDirectoryHandle(IMAGES_DIR, { create: true });
-  await initializeDirectoryStore(rootHandle, recordsDir, imagesDir);
+  if (initialize) await initializeDirectoryStore(rootHandle, recordsDir, imagesDir);
 
   return {
     kind: 'directory',
@@ -128,6 +128,18 @@ export async function createDirectoryPreloadStore(rootHandle) {
     },
     async list() {
       return listDirectoryRecords(recordsDir, imagesDir);
+    },
+    async listHistory() {
+      const found = new Map();
+      for (const dir of [recordsDir, await recordsDir.getDirectoryHandle(RECORDS_GID_DIR)]) {
+        for await (const [name, file] of directoryEntries(dir)) {
+          const match = /^history-(\d+)\.json$/.exec(name);
+          if (!match || file.kind !== 'file') continue;
+          const record = await readJsonRecordFile(dir, name.slice(0, -5));
+          if (record?.pageKey === 'history:' + match[1]) found.set(record.pageKey, record);
+        }
+      }
+      return [...found.values()];
     },
     async measureRecordMetadataBytes() {
       return measureDirectoryTreeBytes(recordsDir);

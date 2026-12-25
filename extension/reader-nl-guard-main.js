@@ -345,6 +345,7 @@
     }
 
     tried.add(retryUrl);
+    document.dispatchEvent(new Event('ehplus-reader-retry'));
     state.retryingImages.add(img);
     markRetry('fetch-start', { token, url: retryUrl });
     try {

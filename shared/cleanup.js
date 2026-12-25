@@ -5,6 +5,7 @@ import { parseNonNegativeIntegerDays } from './validation.js';
 export const TEMPORARY_CACHE_CLASSES = new Set(['temporary', 'resource-only', 'orphan']);
 
 export function isProtectedImage(record, settings = {}) {
+  if (isPinned(record, settings)) return true;
   if (!settings.protectHighReadImages) {
     return false;
   }
@@ -13,7 +14,13 @@ export function isProtectedImage(record, settings = {}) {
   return (record.readCount ?? 0) > threshold;
 }
 
+function isPinned(record, settings) {
+  const gid = String(record.gid || String(record.pageKey).match(/^(?:gallery:)?(\d+):/)?.[1] || '');
+  return Boolean(gid && settings.pinnedGalleryIds?.includes(gid));
+}
+
 export function isProtectedGallery(record, settings = {}) {
+  if (isPinned(record, settings)) return true;
   if (!settings.protectHighReadGalleries) {
     return false;
   }
@@ -263,6 +270,7 @@ function lastTouched(record) {
 
 export function protectionSettings(settings = {}) {
   return {
+    pinnedGalleryIds: settings.pinnedGalleryIds ?? [],
     protectHighReadImages: settings.protectHighReadImages === true,
     highReadThreshold: settings.highReadThreshold ?? 3,
     protectHighReadGalleries: settings.protectHighReadGalleries === true,
@@ -381,7 +389,7 @@ export function planRuntimeCleanup({
 
     const hasImage = recordHasStoredImage(record);
     if (hasImage && includeImages) {
-      if (request.mode !== 'all' && !request.includeProtected && isProtectedImage(record, protection)) {
+      if (isPinned(record, protection) || (request.mode !== 'all' && !request.includeProtected && isProtectedImage(record, protection))) {
         skippedProtected += 1;
         continue;
       }
@@ -390,7 +398,7 @@ export function planRuntimeCleanup({
     }
 
     if (!hasImage && includeOther) {
-      if (request.mode !== 'all' && !request.includeProtectedGalleries && isProtectedGallery(record, protection)) {
+      if (isPinned(record, protection) || (request.mode !== 'all' && !request.includeProtectedGalleries && isProtectedGallery(record, protection))) {
         skippedProtectedGalleries += 1;
         continue;
       }

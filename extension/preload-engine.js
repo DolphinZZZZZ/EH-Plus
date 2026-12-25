@@ -158,7 +158,7 @@ export async function getPreloadRecord(db, pageKey) {
 }
 
 export async function putPreloadRecord(db, record) {
-  return idbRequest(storeFor(db, 'readwrite').put(record));
+  return idbRequest(storeFor(db, 'readwrite').put(record.imageBlob && record.dataUrl ? { ...record, dataUrl: null } : record));
 }
 
 export async function listPreloadRecords(db) {
@@ -182,6 +182,9 @@ export function createIndexedDbPreloadStore(db) {
     },
     async list() {
       return listPreloadRecords(db);
+    },
+    async listHistory() {
+      return idbRequest(storeFor(db, 'readonly').getAll(IDBKeyRange.bound('history:', 'history:\uffff')));
     },
     async deleteMany(records = []) {
       const store = storeFor(db, 'readwrite');
@@ -278,7 +281,6 @@ export async function fetchPreloadReader(page, options = {}) {
     if (fetched.imageUrl) parsed.imageUrl = fetched.imageUrl;
     if (fetched.nlToken) parsed.nlToken = fetched.nlToken;
     image = fetched.image;
-    image.dataUrl = await blobToDataUrl(image.blob, image.type);
   }
 
   const now = options.now?.() ?? Date.now();
@@ -316,7 +318,6 @@ export async function buildExternalImageCacheFillRecord(event, options = {}) {
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const image = await fetchBlob(fetchImpl, imageUrl);
-  image.dataUrl = await blobToDataUrl(image.blob, image.type);
 
   return buildPreloadRecord({
     page,
@@ -340,7 +341,6 @@ export async function buildExternalResourceCacheFillRecord(event, options = {}) 
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const image = await fetchBlob(fetchImpl, imageUrl);
-  image.dataUrl = await blobToDataUrl(image.blob, image.type);
   const now = options.now?.() ?? Date.now();
 
   return {
@@ -358,7 +358,7 @@ export async function buildExternalResourceCacheFillRecord(event, options = {}) 
     title: '',
     originalTitle: '',
     imageBlob: image.blob,
-    dataUrl: image.dataUrl,
+    dataUrl: null,
     imageBytes: image.blob?.size ?? 0,
     mimeType: image.type ?? inferMimeType(imageUrl),
     hasImageBlob: Boolean(image.blob),
@@ -376,7 +376,8 @@ export async function buildExternalResourceCacheFillRecord(event, options = {}) 
 export function createPreloadRequestGateFetch(fetchImpl = fetch, beforeRequest = null) {
   return async (url, init) => {
     if (typeof beforeRequest === 'function') {
-      await beforeRequest({ url, init });
+      const status = await beforeRequest({ url, init });
+      if (status?.pageSessionMatched === false) throw new Error('stale-page-session');
     }
     return fetchImpl(url, init);
   };
@@ -512,18 +513,24 @@ export async function runPreloadFromContext(context, settings = {}, runtime = {}
     }
 
     try {
-      const record = await fetchPreloadReader(page, {
-        fetchImpl,
-        blobCacheEnabled: settings.blobCacheEnabled !== false,
-        debugTextEnabled: settings.logDebugEnabled === true,
-        now: options.now,
-        source: context.type === 'gallery' ? 'gallery-preload' : 'reader-preload'
+      const record = await sharePageLoad(store, page.pageKey, async () => {
+        const cached = await store.get(page.pageKey);
+        if (recordHasImageBlob(cached)) return cached;
+        const fresh = await fetchPreloadReader(page, {
+          fetchImpl,
+          blobCacheEnabled: settings.blobCacheEnabled !== false,
+          debugTextEnabled: settings.logDebugEnabled === true,
+          now: options.now,
+          source: 'gallery-preload'
+        });
+        const { requestDetails: details, ...stored } = fresh;
+        await store.put(stored);
+        return fresh;
       });
       if (Array.isArray(record.requestDetails)) {
         requestDetails.push(...record.requestDetails);
         delete record.requestDetails;
       }
-      await store.put(record);
       records.push(record);
       completed += 1;
     } catch (error) {
@@ -617,21 +624,21 @@ export async function preloadReaderChain(context, options = {}) {
   // reconcileQueue 由调用方注入（页面观测去重、降级、会话过期清空），
   // 任何失败或缺数据都原样保留队列，绝不因调度信息缺失而卡住预加载。
   let lastReconcileAt = 0;
+  let reconciling;
   async function maybeReconcileQueue() {
+    if (reconciling) return reconciling;
     if (typeof options.reconcileQueue !== 'function') return;
     if (queue.length === 0) return;
     const now = Date.now();
     if (now - lastReconcileAt < PRELOAD_QUEUE_RECONCILE_MIN_INTERVAL_MS) return;
     lastReconcileAt = now;
-    try {
-      const next = await options.reconcileQueue(queue.slice());
-      if (Array.isArray(next)) {
-        queue.length = 0;
-        queue.push(...next);
-      }
-    } catch {
-      // 兜底：保持原队列顺序。
-    }
+    const snapshot = queue.slice();
+    reconciling = Promise.resolve().then(() => options.reconcileQueue(snapshot)).then((next) => {
+      if (!Array.isArray(next)) return;
+      // Keep newly discovered links that arrived while the tab was responding.
+      queue.splice(0, snapshot.length, ...next);
+    }).catch(() => {}).finally(() => { reconciling = null; });
+    return reconciling;
   }
 
   async function runWorker() {
@@ -702,7 +709,24 @@ export async function preloadReaderChain(context, options = {}) {
   };
 }
 
-async function preloadReaderCandidate(candidate, { store, fetchImpl, settings, requestDetails, now, skipImageFetch = false }) {
+const pendingPages = new WeakMap();
+
+export async function sharePageLoad(store, key, task) {
+  const scope = store.loadScope ?? store;
+  let pending = pendingPages.get(scope);
+  if (!pending) pendingPages.set(scope, pending = new Map());
+  if (pending.has(key)) return pending.get(key);
+  const work = Promise.resolve().then(task);
+  pending.set(key, work);
+  try {
+    return await work;
+  } finally {
+    pending.delete(key);
+  }
+}
+
+async function preloadReaderCandidate(candidate, options) {
+  const { store, skipImageFetch, settings, fetchImpl, requestDetails, now } = options;
   const existing = await store.get(candidate.page.pageKey);
   const linkField = readerDirectionLinkField(candidate.direction);
   if (recordHasImageBlob(existing)) {
@@ -736,18 +760,25 @@ async function preloadReaderCandidate(candidate, { store, fetchImpl, settings, r
     };
   }
 
-  const record = await fetchPreloadReader(candidate.page, {
-    fetchImpl,
-    blobCacheEnabled: settings.blobCacheEnabled !== false,
-    debugTextEnabled: settings.logDebugEnabled === true,
-    now,
-    source: 'reader-preload'
-  });
+  const load = async () => {
+    const cached = await store.get(candidate.page.pageKey);
+    if (recordHasImageBlob(cached)) return cached;
+    const fresh = await fetchPreloadReader(candidate.page, {
+      fetchImpl,
+      blobCacheEnabled: settings.blobCacheEnabled !== false,
+      debugTextEnabled: settings.logDebugEnabled === true,
+      now,
+      source: 'reader-preload'
+    });
+    const { requestDetails: details, ...stored } = fresh;
+    await store.put(stored);
+    return fresh;
+  };
+  const record = await sharePageLoad(store, candidate.page.pageKey, load);
   if (Array.isArray(record.requestDetails)) {
     requestDetails.push(...record.requestDetails);
     delete record.requestDetails;
   }
-  await store.put(record);
   return {
     record,
     completed: true,
@@ -870,6 +901,7 @@ function toReaderSummaryRecord(record, hasImage) {
     gid: parsed.gid,
     pageNo: parsed.pageNo,
     pageKey: parsed.pageKey,
+    ...(record.viewedAt ? { viewed: true } : {}),
     hasImage
   };
 }
@@ -889,7 +921,7 @@ function parseReaderRecordKey(record) {
 export function toCooperativeRecord(record) {
   return {
     ...record,
-    dataUrl: record.dataUrl ?? null,
+    dataUrl: record.imageBlob ? null : record.dataUrl ?? null,
     deliveryKind: record.dataUrl ? 'data-url' : record.deliveryKind
   };
 }
@@ -966,6 +998,10 @@ async function fetchText(fetchImpl, url, options = {}) {
   return { text, detail };
 }
 
+function stopImageRetry(error) {
+  return /stale-page-session|rate-limited|HTTP (429|509)|preload-cancelled/.test(error?.message ?? '');
+}
+
 async function fetchBlob(fetchImpl, url) {
   const response = await fetchImpl(url, { credentials: 'include', cache: 'force-cache' });
   if (!response?.ok) throw new Error(`HTTP ${response?.status ?? 'error'} for ${url}`);
@@ -998,6 +1034,7 @@ async function fetchReaderImageWithNlRetry(fetchImpl, options) {
   }
 
   const fallbackError = initialError.error;
+  if (stopImageRetry(fallbackError)) throw fallbackError;
   const retried = await retryReaderImageWithNl(fetchImpl, options, fallbackError);
   if (retried?.image) return retried;
   throw fallbackError;
@@ -1039,6 +1076,7 @@ async function retryReaderImageWithNl(fetchImpl, options, fallbackError) {
           nlToken: parsed.nlToken ?? token
         };
       } catch (error) {
+        if (stopImageRetry(error)) throw error;
         fallbackError = error;
       }
     }

@@ -1059,3 +1059,50 @@
     transform: rotate(360deg);
   }
 }
+
+#ehplus-reader-bar, .ehplus-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px auto;
+  width: fit-content;
+  max-width: 95vw;
+  padding: 6px 12px;
+  background: #202128;
+  color: #edeef6;
+  border-radius: 12px;
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 9px #0002;
+}
+#ehplus-reader-bar :is(button, a, label, select, input[type=number], summary), .ehplus-recovery :is(button,a) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  min-width: 40px;
+  padding-inline: 8px;
+  background: #343641;
+  color: #f8f9ff;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#ehplus-reader-bar input[type=number] { width: 72px; cursor: text; }
+#ehplus-reader-bar :is(button,a,label,summary):hover, .ehplus-recovery :is(button,a):hover { background: #524a85; }
+#ehplus-reader-bar button:active, .ehplus-recovery button:active { scale: .96; }
+#ehplus-reader-bar details[open] { max-width: min(380px, 84vw); text-align: left; }
+#ehplus-reader-bar details span { display: block; padding: 6px; }
+html.ehplus-hide-panel #ehplus-panel:not(:hover):not(:focus-within):not([data-dragging="true"]) { opacity: 0; pointer-events: none; }
+html[data-ehplus-fit=width] :is(#img, [data-ehplus-autopager-page-index] img[id^="sp-exhentai-img-"]) {
+  width: calc(100vw - 36px) !important; height: auto !important; max-width: none !important; max-height: none !important;
+}
+html[data-ehplus-fit=original] :is(#img, [data-ehplus-autopager-page-index] img[id^="sp-exhentai-img-"]) {
+  width: auto !important; height: auto !important; max-width: none !important; max-height: none !important;
+}
+html[data-ehplus-fit] :is(#img, img[id^="sp-exhentai-img-"]).ehplus-zoom {
+  width: 170vw !important; height: auto !important; max-width: none !important; max-height: none !important; cursor: zoom-out;
+}

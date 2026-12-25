@@ -70,6 +70,35 @@ let pageFilter = 'all';
 let loadedEntries = [];
 let loadedLimit = 100;
 let clearConfirmTimer = null;
+let managing = false;
+let cache = null;
+let generation = 0;
+const byId = id => document.getElementById(id);
+const text = (zh, en) => language === 'en-US' ? en : zh;
+const library = (action, gid, extras = {}) => chrome.runtime.sendMessage({ type: 'EHPLUS_LIBRARY', action, gid, ...extras });
+function notice(message = '') {
+  byId('notice').textContent = message;
+  byId('notice').hidden = !message;
+}
+function button(title, action) {
+  const item = document.createElement('button');
+  item.className = 'library-button';
+  item.textContent = title;
+  item.onclick = async () => {
+    item.disabled = true;
+    try { await action(); }
+    catch (error) { notice(error.message); }
+    finally { item.disabled = false; }
+  };
+  return item;
+}
+function size(bytes) {
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MiB' : Math.ceil(bytes / 1024) + ' KiB';
+}
+function readingState(entry) {
+  if (entry.finished) return 'finished';
+  return entry.lastPageNo ? 'reading' : 'unread';
+}
 
 // /s/ 访问产生的历史没有 /g/ 封面时，回退用本地缓存的第一页（gid:1）图片；
 // 只读扩展本地缓存，未命中不发起任何页面/图片请求（规划 §10 浏览历史）。
@@ -84,6 +113,22 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function bindActions() {
+  byId('find').oninput = () => render(loadedEntries, loadedLimit);
+  byId('progress').onchange = () => byId('progress').value === 'complete' && !cache
+    ? refresh() : render(loadedEntries, loadedLimit);
+  byId('cache-sort').onchange = () => render(loadedEntries, loadedLimit);
+  byId('manage').onclick = () => {
+    managing = !managing;
+    byId('manage').setAttribute('aria-pressed', String(managing));
+    byId('cache-sort').hidden = !managing;
+    document.querySelector('.topbar-actions').hidden = managing;
+    byId('progress').hidden = managing;
+    refresh();
+  };
+  window.addEventListener('focus', () => refresh());
+  chrome.runtime.onMessage.addListener(message => {
+    if (message.type === 'EHPLUS_HISTORY_REFRESH') refresh();
+  });
   document.querySelectorAll('.sort-btn').forEach((button) => {
     button.addEventListener('click', () => {
       if (button.dataset.sort === sortBy) return;
@@ -123,6 +168,9 @@ function resetClearButton(button) {
 }
 
 async function refresh() {
+  const request = ++generation;
+  const scroll = window.scrollY;
+  notice();
   const errorNode = document.querySelector('[data-role="error"]');
   errorNode.hidden = true;
 
@@ -133,6 +181,7 @@ async function refresh() {
     response = { ok: false, error: error?.message ?? String(error) };
   }
 
+  if (request !== generation) return;
   if (!response?.ok) {
     errorNode.hidden = false;
     errorNode.textContent = t('loadFailed', { message: response?.error ?? 'unknown' });
@@ -143,12 +192,33 @@ async function refresh() {
   applyLanguage();
   loadedEntries = response.entries ?? [];
   loadedLimit = response.limit ?? 100;
+  cache = null;
+  if (managing || byId('progress').value === 'complete') {
+    notice(text('正在读取画廊索引…', 'Reading gallery indexes…'));
+    const result = await library('cache').catch(() => null);
+    if (request !== generation) return;
+    if (!result?.ok) {
+      notice(text('索引读取失败，请重试', 'Index unavailable. Please retry.'));
+      return;
+    }
+    cache = new Map(result.groups.map(group => [group.gid, group]));
+    for (const gid of result.pins) {
+      if (!cache.has(gid)) cache.set(gid, { gid, cached: [], bytes: 0, pinned: true });
+    }
+    notice();
+  }
   render(loadedEntries, loadedLimit);
+  window.scrollTo(0, scroll);
 }
 
 function applyLanguage() {
   document.documentElement.lang = language;
   document.title = t('documentTitle');
+  byId('find').placeholder = text('搜索标题、上传者或画廊编号', 'Search titles, uploaders or IDs');
+  byId('manage').textContent = managing ? text('返回浏览历史', 'Back to history') : text('画廊缓存管理', 'Manage cache');
+  const options = text(['全部进度','未读','未读完','已读完','已完整缓存','占用大小','最近阅读'],
+    ['All progress','Unread','In progress','Finished','Fully cached','Storage used','Last read']);
+  document.querySelectorAll('.library-tools option').forEach((option, i) => { option.textContent = options[i]; });
   document.querySelectorAll('[data-i18n]').forEach((node) => {
     node.textContent = t(node.dataset.i18n);
   });
@@ -160,14 +230,73 @@ function render(entries, limit) {
   const count = document.querySelector('[data-role="count"]');
   const visibleEntries = filterEntries(entries);
 
-  count.textContent = t('countSummary', { count: String(visibleEntries.length), limit: String(limit) });
+  count.textContent = managing ? visibleEntries.length + text(' 个画廊 · ', ' galleries · ') +
+    size(visibleEntries.reduce((sum, row) => sum + row.group.bytes, 0))
+    : t('countSummary', { count: String(visibleEntries.length), limit: String(limit) });
+  document.querySelector('[data-i18n="pageTitle"]').textContent = managing ? text('画廊缓存', 'Gallery cache') : t('pageTitle');
+  document.querySelector('[data-i18n="empty"]').textContent = byId('find').value || managing || byId('progress').value !== 'all'
+    ? text('没有符合条件的画廊', 'No matching galleries') : t('empty');
+  document.querySelector('.empty-hint').hidden = managing || Boolean(byId('find').value);
   empty.hidden = visibleEntries.length > 0;
   list.replaceChildren(...visibleEntries.map(buildCard));
 }
 
 function filterEntries(entries) {
-  if (pageFilter === 'all') return entries;
-  return entries.filter((entry) => entry.sourcePageType === pageFilter);
+  const query = byId('find').value.trim().toLowerCase();
+  const filter = byId('progress').value;
+  if (managing) {
+    const history = new Map(entries.map(row => [row.gid, row]));
+    entries = [...(cache?.values() || [])].filter(group => group.cached.length || group.pinned)
+      .map(group => ({ gid: group.gid, title: group.title, ...history.get(group.gid), group }));
+    const key = row => byId('cache-sort').value === 'size' ? row.group.bytes : row.historyLastVisitedAt || row.group.lastAccess || 0;
+    entries.sort((a, b) => key(b) - key(a));
+  }
+  return entries.filter(entry => {
+    if (query && ![entry.title, entry.titleJpn, entry.gid, entry.uploader].some(field =>
+      String(field ?? '').toLowerCase().includes(query))) return false;
+    if (managing) return true;
+    if (!(pageFilter === 'all' || entry.sourcePageType === pageFilter)) return false;
+    if (filter === 'complete') {
+      const cached = cache?.get(entry.gid)?.cached || [];
+      return entry.pages && cached.length >= entry.pages && cached[entry.pages - 1] === entry.pages;
+    }
+    return filter === 'all' || readingState(entry) === filter;
+  });
+}
+
+function missingPages(entry) {
+  if (!entry.pages) return text('总页数未知', 'Total pages unknown');
+  const parts = [];
+  let start = 1;
+  for (const no of [...entry.group.cached, entry.pages + 1]) {
+    if (start > entry.pages) break;
+    const end = Math.min(entry.pages, no - 1);
+    if (end >= start) parts.push(start === end ? String(start) : start + '–' + end);
+    start = no + 1;
+  }
+  return parts.length ? text('缺页 ', 'Missing ') + parts.join(', ') : text('已完整缓存', 'Fully cached');
+}
+
+function cacheInfo(entry) {
+  const group = entry.group;
+  const box = document.createElement('div');
+  box.className = 'cache-info';
+  const summary = document.createElement('strong');
+  summary.textContent = text('缓存 ', 'Cached ') + group.cached.length + ' / ' + (entry.pages || '?') + ' · ' +
+    size(group.bytes) + (group.pinned ? text(' · 已固定', ' · Pinned') : '') +
+    (group.shared ? text(' · 共享 ', ' · Shared ') + group.shared : '');
+  const details = document.createElement('details');
+  const label = document.createElement('summary');
+  label.textContent = text('查看缺页', 'Missing pages');
+  details.append(label, missingPages(entry));
+  box.append(summary, details);
+  return box;
+}
+
+async function changeEntry(action, entry, extras) {
+  const response = await library(action, entry.gid, extras);
+  if (!response.ok) throw new Error(text('操作未完成，请刷新后重试', 'Refresh and retry'));
+  await refresh();
 }
 
 function buildCard(entry) {
@@ -292,6 +421,20 @@ function buildBody(entry) {
   const ratingRow = buildRatingRow(entry);
   if (ratingRow) body.appendChild(ratingRow);
   body.appendChild(buildMetaRow(entry));
+  if (entry.group) body.append(cacheInfo(entry));
+  else {
+    const row = document.createElement('div');
+    row.className = 'read-progress';
+    row.textContent = (entry.favorite ? '★ ' : '') + (entry.finished ? text('已读完', 'Finished')
+      : entry.lastPageNo ? text('阅读中', 'Reading') : text('未读', 'Unread'));
+    if (entry.lastPageNo && entry.pages) {
+      const meter = document.createElement('progress');
+      meter.max = entry.pages;
+      meter.value = entry.lastPageNo;
+      row.append(meter, entry.lastPageNo + ' / ' + entry.pages + ' · ' + Math.floor(100 * meter.position) + '%');
+    }
+    body.append(row);
+  }
   body.appendChild(buildActions(entry));
   return body;
 }
@@ -368,6 +511,25 @@ function buildActions(entry) {
     actions.appendChild(lastPage);
   }
 
+  if (entry.group) {
+    const pinned = entry.group.pinned;
+    actions.append(button(pinned ? text('取消固定', 'Unpin') : text('固定保留', 'Pin cache'),
+      () => changeEntry('pin', entry, { enabled: !pinned })));
+    if (!pinned && entry.group.cached.length) actions.append(button(text('清理本画廊', 'Clear images'), async () => {
+      const plan = await library('preview', entry.gid);
+      if (!plan.ok || !plan.count) return notice(text('没有可单独清理的图片', 'No unshared images to clear'));
+      const prompt = text('仅清理本画廊图片？', 'Clear this gallery’s images?') + '\n' +
+        (entry.title || entry.gid) + '\n' + plan.count + text(' 张 · ', ' images · ') + size(plan.bytes) +
+        text('\n保留阅读进度、历史和其他画廊共用的图片。', '\nKeep progress, history and shared images.');
+      if (confirm(prompt)) await changeEntry('clear', entry, { preview: plan.preview });
+    }));
+    return actions;
+  }
+  actions.append(button(entry.favorite ? text('取消置顶', 'Unstar') : text('置顶', 'Star'),
+    () => changeEntry('favorite', entry, { enabled: !entry.favorite })));
+  if (entry.lastPageNo) actions.append(button(text('重置进度', 'Reset progress'), () => {
+    if (confirm(text('将此画廊标为未读？', 'Mark this gallery as unread?'))) return changeEntry('reset', entry);
+  }));
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'delete-btn';

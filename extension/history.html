@@ -29,7 +29,20 @@
           <button type="button" class="clear-btn" data-role="clear" data-i18n="clearAll">清空历史</button>
         </div>
       </div>
+      <div class="library-tools">
+        <input type="search" id="find" placeholder="搜索标题、上传者或画廊编号" aria-label="搜索">
+        <select id="progress" aria-label="阅读状态">
+          <option value="all">全部进度</option><option value="unread">未读</option>
+          <option value="reading">未读完</option><option value="finished">已读完</option>
+          <option value="complete">已完整缓存</option>
+        </select>
+        <button type="button" id="manage" aria-pressed="false">画廊缓存管理</button>
+        <select id="cache-sort" aria-label="缓存排序" hidden>
+          <option value="size">占用大小</option><option value="recent">最近阅读</option>
+        </select>
+      </div>
     </header>
+    <div id="notice" role="status" hidden></div>
 
     <main class="content">
       <ul class="history-list" data-role="list"></ul>

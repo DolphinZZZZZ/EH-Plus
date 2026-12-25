@@ -1,10 +1,28 @@
 # Changelog
 
+## 1.1.1
+
+- Apply storage limit changes without requesting directory access. Keep the new limit when reauthorizing the same directory or finishing a migration.
+- Increment the patch version automatically when building a changed project. Rebuilding unchanged sources keeps the current version.
+
+## 1.1.0
+
+- Pin the unpacked extension ID with a public key. Switching from a path-based ID requires a one-time installation and directory reauthorization.
+- Add a separate reader progress slider with local previews, page status markers, auto-hide, pinning and top/bottom placement.
+
+- Resume from the visible page, search and pin history, manage cache by gallery, and recover failed page appends in place.
+- Add reader sizing, zoom, panel auto-hide, keyboard navigation, quick jump and cache benefit statistics.
+- Isolate history reads, hydrate directory cache on demand, respect storage switches, and correct matrix scope and page offsets.
+- Share page loads, count whole responses against concurrent limits, stop stale work, and honor rate limits.
+- Build and test in one location under dist.
+
+
 ## 1.0.3
 
 - Rename the visible project branding, unpacked build directory, and Release archive to `EH-Plus`, keeping the former full-width-plus mark only in the icon artwork.
 - Prefer the fixed `EH-Plus.zip` Release asset while retaining download compatibility with already-published legacy asset names.
 - Document that an existing 1.0.2 installation cannot discover a Release containing only the newly named asset, so the first renamed release requires a manual download unless a one-time legacy alias is also attached.
+- Reconcile cached update-check results with the installed version so an older Release such as 1.0.2 is not still shown as new after upgrading to 1.0.3.
 
 ## 1.0.2
 

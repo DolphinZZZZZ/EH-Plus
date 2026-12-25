@@ -1,10 +1,11 @@
 # Extension Build
 
-This directory contains the Manifest V3 1.0.3 extension build of EH-Plus. The default visible language is Chinese, and the language setting is applied to the floating panel and popup together.
+This directory contains the Manifest V3 1.1.1 extension build of EH-Plus. The default visible language is Chinese, and the language setting is applied to the floating panel and popup together.
 
 Current behavior:
 
 - Uses `service-worker.js` and `chrome.storage.local` for runtime state.
+- Changing the allocated storage value or unit applies the new limit without requesting directory access. Reauthorizing the same directory keeps the local limit even if its snapshot was out of date. Selecting a different directory restores its saved limit unless the user changed the limit during migration.
 - Provides only a lightweight popup pointer. Account status, storage, statistics, Dawn/check-in, and settings are kept in the page floating panel.
 - Settings are expanded inside the Page Preload-style floating panel instead of opening a separate options page.
 - The extension injects a Page Preload-style draggable floating panel only on EH/EX `/g/` gallery pages and `/s/` reader pages and marks those pages as extension-owned.
@@ -31,12 +32,12 @@ Current behavior:
 - Marks injected EH/EX pages as extension-owned.
 - Runtime state is stored under `ehplus_live_state`; old `ehplus_offline_state` data is removed on install/update so fake account/cache/log data from earlier test builds is cleared. Fixture files under `fixtures/` remain because they are used by automated tests.
 
-Build and copy to Downloads:
+Build in the project folder:
 
 ```powershell
 npm run build:extension
 ```
 
-The build writes the unpacked extension to the fixed `dist/EH-Plus` directory, mirrors it to `%USERPROFILE%\Downloads\EH-Plus`, and creates `%USERPROFILE%\Downloads\EH-Plus.zip` for GitHub Release upload. Load the unpacked Downloads folder in browser developer mode and keep using that same path for later updates; the ZIP is the distribution/download asset, not the browser load target. The version remains in `manifest.json` and the GitHub Release tag rather than either artifact name.
+The build writes only dist/EH-Plus and dist/EH-Plus.zip. Load the unpacked directory. From 1.1.0 the manifest public key fixes the extension ID at `bbpimijaokfnmcfjinjhifoodpbgcemk` across paths. After moving the directory, select its new location in the browser. Switching from a path-based build creates a separate storage identity.
 
 The source repository keeps the adopted `icons/icon-1024.png` formal master and the manifest-referenced 16/32/48/128 icons. Unused candidates and the applied-preview contact sheet are local-only ignored files and are not published. All three build entrypoints exclude local drafts, the 1024px master, and the preview from the shipped package, so only the four manifest icons and required runtime images ship.

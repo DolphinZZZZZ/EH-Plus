@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "EH-Plus",
-  "version": "1.0.3",
+  "key": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAsVhRGjpPX5jw33InP57sJpcLpk4jPWJkQ7VFrOCtjsKOuXLiXQPrKqz1yNS1htPqejhMTPba/B9RRKPlisIxpjYQLQwymBQ6Iii23+1MXRDtcXyIL50ogSWGW398NW35KQSWf4MX+ewgM5mWJ4IX3PtEkUei45wNml/rLPgMrnGDpeozj20HHe8K8PypvZD+TcFdC8K4J3pmv0skNPPIqFCst2mM9NB2TY7lNvC/GeESSukkI41YyEBr/Z7bDXYaAcoGZBWEvb/eft/9pJNvDLQQ++EBTZMphqOw7gqWWs2vTG4ejQjXNWg5afr7rSq8PmDsSlU0xIfPXTu4HZAJV1lQu3xUtuKcWGnPeJanHRpJkuhid/jNYdMClcERXfj1J374cZzbXQTmZx29h0u2zB4q3F33usQu0JSuH6EWBXSa+pIp3xv1yG/0RN3UBEbs8drzAclMSYcJORRVy/CIInuY2CpbvEO/3ZoJOrSDOBugNgicO70nwJyXjVbQZiqRAgMBAAE=",
+  "version": "1.1.1",
   "description": "EH的网页增强插件",
   "icons": {
     "16": "icons/icon-16.png",
@@ -70,7 +71,9 @@
         "https://exhentai.org/s/*"
       ],
       "js": [
-        "content-script.js"
+        "content-script.js",
+        "reader-progress.js",
+        "reading-tools.js"
       ],
       "css": [
         "content-style.css"

@@ -488,6 +488,40 @@ function syncBuiltInAutoPagerFromState(state, pageSessionId = window.__EHPLUS_RU
   builtInAutoPagerController.start();
 }
 
+document.addEventListener('ehplus-reader-retry', () => {
+  chrome.runtime.sendMessage({ type: 'EHPLUS_READER_RETRY' }).catch(() => {});
+});
+
+function showPagerRecovery(state, retry) {
+  state.failure?.remove();
+  const anchor = state.insertAfter ?? state.container;
+  if (!anchor || !state.nextUrl) return;
+  const en = languageOf(document.querySelector('#ehplus-panel')) === 'en-US';
+  const box = document.createElement('div');
+  box.className = 'ehplus-recovery';
+  box.setAttribute('role', 'status');
+  const page = parseReaderPage(state.nextUrl)?.pageNo ?? galleryPagingPageNo(state.nextUrl);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = en ? 'Retry' : '原地重试';
+  const link = document.createElement('a');
+  link.href = state.nextUrl;
+  link.textContent = en ? 'Open page' : '打开原页';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  box.append(en ? 'Could not load P' + page : '第 ' + page + ' 页加载失败', button, link);
+  button.onclick = () => {
+    if (state.working || state.status !== 'error') return;
+    button.disabled = true;
+    box.remove();
+    state.prepared = null;
+    state.stopped = false;
+    retry('retry');
+  };
+  anchor.after(box);
+  state.failure = box;
+}
+
 function createBuiltInAutoPagerController(pageSessionId, settings) {
   // EH/EX 最后一页的 #next 会指回当前页自身，必须按 gid:pageNo 去重，
   // 否则拉到底后会无限拼接最后一页（与 /g/ 控制器的 seenPageUrls 同理）。
@@ -573,6 +607,7 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
       state.stopped = true;
       state.status = 'error';
       report('error', error?.message || String(error));
+      if (!state.disposed) showPagerRecovery(state, appendNextPages);
       return;
     } finally {
       state.working = false;
@@ -634,14 +669,12 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
 
     let prepared = null;
     if (state.prepared?.pageUrl === currentNextUrl) {
-      try {
-        prepared = await state.prepared.promise;
-      } catch {
-        prepared = null;
-      }
+      const pending = state.prepared.promise;
       state.prepared = null;
+      prepared = await pending;
     }
     if (!prepared) prepared = await fetchAndPrepare(currentNextUrl);
+    if (state.disposed) return;
 
     state.insertAfter.after(prepared.fragment);
     state.insertAfter = document.querySelector(`[data-ehplus-autopager-page-index="${state.appendedPages + 1}"]`)
@@ -693,6 +726,8 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
       scheduleCheck();
     },
     stop(reason) {
+      state.disposed = true;
+      state.failure?.remove();
       state.stopped = true;
       clearTimeout(state.scheduled);
       window.removeEventListener('scroll', onScroll, { passive: true });
@@ -787,6 +822,7 @@ function createBuiltInGalleryAutoPagerController(pageSessionId, settings) {
       state.stopped = true;
       state.status = 'error';
       report('error', error?.message || String(error));
+      if (!state.disposed) showPagerRecovery(state, appendNextPages);
       return;
     } finally {
       state.working = false;
@@ -844,14 +880,12 @@ function createBuiltInGalleryAutoPagerController(pageSessionId, settings) {
 
     let prepared = null;
     if (state.prepared?.pageUrl === currentNextUrl) {
-      try {
-        prepared = await state.prepared.promise;
-      } catch {
-        prepared = null;
-      }
+      const pending = state.prepared.promise;
       state.prepared = null;
+      prepared = await pending;
     }
     if (!prepared) prepared = await fetchAndPrepare(currentNextUrl);
+    if (state.disposed) return;
 
     insertGalleryAutoPagerFragment(state.container, prepared.fragment);
     state.appendedPages += 1;
@@ -897,6 +931,8 @@ function createBuiltInGalleryAutoPagerController(pageSessionId, settings) {
       scheduleCheck();
     },
     stop(reason) {
+      state.disposed = true;
+      state.failure?.remove();
       state.stopped = true;
       clearTimeout(state.scheduled);
       window.removeEventListener('scroll', onScroll, { passive: true });
@@ -1318,6 +1354,7 @@ function sanitizeBuiltInAutoPagerInlineHandlers(root) {
 }
 
 async function applyBuiltInAutoPagerCache(fragment, page) {
+  if (!isReaderCacheFirstEnabled()) return;
   const img = fragment.querySelector('img[id^="sp-exhentai-img-"]') ?? fragment.querySelector('img[src]');
   if (!img || !page?.pageKey) return;
   // 拼接页是独立的一次图片访问：读取尝试与命中都计入统计。
@@ -2757,13 +2794,19 @@ const DEFAULT_ACCOUNT_STATUS_FIELDS = {
   hath: true,
   updatedAt: false
 };
-const STATS_DISPLAY_FIELD_KEYS = ['readerReads', 'readerHits', 'readerHitRate', 'galleryReads', 'galleryCache'];
+const STATS_DISPLAY_FIELD_KEYS = ['readerReads', 'readerHits', 'readerHitRate', 'galleryReads', 'galleryCache', 'deliveryBytes', 'usefulPreload', 'unusedPreload', 'meanCacheTime', 'missBreakdown', 'readerRetries'];
 const DEFAULT_STATS_DISPLAY_FIELDS = {
   readerReads: false,
   readerHits: false,
   readerHitRate: false,
   galleryReads: false,
-  galleryCache: false
+  galleryCache: false,
+  deliveryBytes: false,
+  usefulPreload: false,
+  unusedPreload: false,
+  meanCacheTime: false,
+  missBreakdown: false,
+  readerRetries: false
 };
 const LOG_DISPLAY_FIELD_KEYS = ['logUsage', 'logRows'];
 const DEFAULT_LOG_DISPLAY_FIELDS = {
@@ -2829,7 +2872,7 @@ const I18N = {
     preloadAheadTip: '以当前页面为基准向后预加载的页数，每个页面单独计算。数值越大，理论上能提前准备更多页面，但也会增加缓存和请求压力。后台始终生效，勾选只影响 UI 显示。',
     globalConcurrencyTip: '所有页面共享的最大并发加载数，默认 5。多开页面时优先调度当前聚焦页面；切换页面只重排尚未发送请求的队列，已发送请求不会中断。后台始终生效，勾选只影响 UI 显示。',
     panelDisplayToggleTip: '勾选后在面板上显示 当前值/设置值。',
-    pageOffsetTip: '用于当前页码和预加载矩阵的页码偏移。',
+    pageOffsetTip: '矩阵从当前页向后偏移指定页数。0 表示从当前页开始，不改变实际翻页。',
     imageBlobTip: '控制是否缓存图片本体。开启后会缓存图片 Blob；关闭后只保留仅索引记录和统计。',
     readerCacheFirstTip: '页面打开/刷新时，优先检索本地缓存，命中则取消请求，从本地加载。如果勾选，则走这个逻辑；如果取消勾选，则不拦截图片请求，只做缓存写入。',
     externalImageCacheFillTip: '观察到其他插件或页面已经加载图片后，低优先级尝试用浏览器 HTTP 缓存补存到本地图片缓存；不拦截、不改写其他插件请求。',
@@ -2951,6 +2994,12 @@ const I18N = {
     officialReset: '官方刷新',
     autoDawn: '自动签到',
     backgroundDawnSuccessCount: '累计后台自动签到次数',
+    deliveryBytes: '本地交付量',
+    usefulPreload: '预加载已读率',
+    unusedPreload: '未读预加载占用',
+    meanCacheTime: '平均命中耗时',
+    missBreakdown: '未命中原因',
+    readerRetries: '阅读页换源次数',
     readerReads: '/s/ 图片访问',
     readerHits: '/s/ 缓存命中',
     readerHitRate: '/s/ 命中率',
@@ -3124,7 +3173,7 @@ const I18N = {
     preloadAheadTip: 'How many pages to preload ahead of the current page, counted per page. Higher values prepare more pages but can increase cache and request pressure. Always active in the background; the checkbox only affects the panel display.',
     globalConcurrencyTip: 'Maximum shared concurrent loads across all pages. Default is 5. When multiple pages are open, the focused page is prioritized; switching pages only reorders queued requests, and already-sent requests continue. Always active in the background; the checkbox only affects the panel display.',
     panelDisplayToggleTip: 'When checked, show current/configured value on the panel.',
-    pageOffsetTip: 'Page-number offset used by the current page and preload matrix.',
+    pageOffsetTip: 'Advance the matrix start by this many pages. Zero starts at the current page.',
     imageBlobTip: 'Controls whether image bodies are cached. When enabled, image Blob data is cached; when disabled, only index-only records and statistics are kept.',
     readerCacheFirstTip: 'When a page opens or refreshes, check local cache before the image request. On hit, cancel the request and load locally. When enabled, this cache-first path runs; when disabled, image requests are not intercepted and the extension only observes and stores cache.',
     externalImageCacheFillTip: 'After another plugin or the page has loaded an image, try a low-priority HTTP-cache-first fill into the local image cache. This does not intercept or rewrite other plugin requests.',
@@ -3246,6 +3295,12 @@ const I18N = {
     officialReset: 'Official reset',
     autoDawn: 'Auto check',
     backgroundDawnSuccessCount: 'Total background auto successes',
+    deliveryBytes: 'Delivered locally',
+    usefulPreload: 'Preloaded & read',
+    unusedPreload: 'Unread preloads',
+    meanCacheTime: 'Mean hit time',
+    missBreakdown: 'Cache misses',
+    readerRetries: 'Reader retries',
     readerReads: '/s/ image reads',
     readerHits: '/s/ cache hits',
     readerHitRate: '/s/ hit rate',
@@ -3504,7 +3559,7 @@ async function readStoredPanelState() {
 
 function buildInitialPanelFallbackState() {
   return {
-    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.0.3',
+    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.1.1',
     runtime: {
       owner: 'extension'
     },
@@ -3515,7 +3570,7 @@ function buildInitialPanelFallbackState() {
       preloadQueueDisplayEnabled: false,
       globalConcurrency: 5,
       concurrencyDisplayEnabled: false,
-      pageOffset: 24,
+      pageOffset: 0,
       blobCacheEnabled: true,
       readerCacheFirstEnabled: true,
       externalImageCacheFillEnabled: true,
@@ -3564,7 +3619,7 @@ function buildInitialPanelFallbackState() {
     migration: {},
     cleanup: {},
     about: {
-      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.0.3'
+      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.1.1'
     },
     logs: [],
     __ehplusPanelBootstrapOnly: true
@@ -3687,7 +3742,7 @@ ${autoPagerToggle}
         <label><span><span data-i18n="preloadEnabled">启用预加载</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="preloadEnabledTip" title="控制是否启用页面预加载。关闭后状态点会显示暂停，预加载不会继续排队。">?</span></span><input type="checkbox" data-setting="preloadEnabled" ${checked(settings.preloadEnabled !== false)}></label>
         <label class="ehplus-inline-field"><span><span data-i18n="preloadAhead">预加载页数</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="preloadAheadTip" title="以当前页面为基准向后预加载的页数，每个页面单独计算。数值越大，理论上能提前准备更多页面，但也会增加缓存和请求压力。后台始终生效，勾选只影响 UI 显示。">?</span></span><span class="ehplus-inline-control"><input type="number" min="1" step="1" data-setting="preloadAhead" value="${settings.preloadAhead ?? 6}"><input type="checkbox" data-setting="preloadQueueDisplayEnabled" data-i18n-title="panelDisplayToggleTip" title="勾选后在面板上显示 当前值/设置值。" ${checked(settings.preloadQueueDisplayEnabled === true)}></span></label>
         <label class="ehplus-inline-field"><span><span data-i18n="globalConcurrency">全局并发</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="globalConcurrencyTip" title="所有页面共享的最大并发加载数，默认 5。多开页面时优先调度当前聚焦页面；切换页面只重排尚未发送请求的队列，已发送请求不会中断。后台始终生效，勾选只影响 UI 显示。">?</span></span><span class="ehplus-inline-control"><input type="number" min="1" data-setting="globalConcurrency" value="${settings.globalConcurrency ?? 5}"><input type="checkbox" data-setting="concurrencyDisplayEnabled" data-i18n-title="panelDisplayToggleTip" title="勾选后在面板上显示 当前值/设置值。" ${checked(settings.concurrencyDisplayEnabled === true)}></span></label>
-        <label><span><span data-i18n="pageOffset">页码偏移</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="pageOffsetTip" title="用于当前页码和预加载矩阵的页码偏移。">?</span></span><input type="number" min="0" data-setting="pageOffset" value="${settings.pageOffset ?? 24}"></label>
+        <label><span><span data-i18n="pageOffset">页码偏移</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="pageOffsetTip" title="矩阵从当前页向后偏移指定页数。0 表示从当前页开始，不改变实际翻页。">?</span></span><input type="number" min="0" data-setting="pageOffset" value="${settings.pageOffset ?? 0}"></label>
         <label><span><span data-i18n="imageBlob">图片缓存</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="imageBlobTip" title="控制是否缓存图片本体。开启后会缓存图片 Blob；关闭后只保留仅索引记录和统计。">?</span></span><input type="checkbox" data-setting="blobCacheEnabled" ${checked(settings.blobCacheEnabled !== false)}></label>
         <label><span><span data-i18n="externalImageCacheFill">外部图片补存</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="externalImageCacheFillTip" title="观察到其他插件或页面已经加载图片后，低优先级尝试用浏览器 HTTP 缓存补存到本地图片缓存；不拦截、不改写其他插件请求。">?</span></span><input type="checkbox" data-setting="externalImageCacheFillEnabled" ${checked(settings.externalImageCacheFillEnabled !== false)}></label>
         <label><span><span data-i18n="highReadProtect">常看图片保护</span><span class="ehplus-risk-icon ehplus-help-icon" data-i18n-title="highReadProtectTip" title="开启后，访问次数超过阈值的图片会被标记为受保护图片。按天数清理或自动清理时默认跳过这些图片；只有清理时明确包含受保护图片，或执行全部图片/全部缓存清理，才会一起清理。">?</span></span><input type="checkbox" data-setting="protectHighReadImages" ${checked(settings.protectHighReadImages)}></label>
@@ -4100,6 +4155,7 @@ function bindPanelActions(root) {
 
     const target = event.target.closest('[data-setting]');
     if (!target) return;
+    if (handleStorageLimitEdit(root, target, false)) return;
     if (target.dataset.setting === 'storageMode') {
       renderStorageAddress(root, root.__ehplusState);
     }
@@ -4136,9 +4192,10 @@ function bindPanelActions(root) {
 
     const target = event.target.closest('[data-setting]');
     if (!target) return;
+    if (handleStorageLimitEdit(root, target, true)) return;
     syncDrawerSettingsToQuick(root);
     validateCleanup(root);
-      applyDrawerSettings(root, t(root, 'applied'));
+    applyDrawerSettings(root, t(root, 'applied'));
     renderMatrix(root);
   });
 
@@ -4211,17 +4268,52 @@ function queueApplyDrawerSettings(root) {
   }, 250);
 }
 
-async function applyDrawerSettings(root, message) {
+function syncStorageLimitControls(root, settings) {
+  if (root.__ehplusPendingLimit) return;
+  setValue(root, 'storageLimitValue', settings.storageLimitValue ?? 2);
+  setSelect(root, 'storageLimitUnit', settings.storageLimitUnit ?? 'GB');
+}
+
+function handleStorageLimitEdit(root, target, commit) {
+  if (!['storageLimitValue', 'storageLimitUnit'].includes(target.dataset.setting)) return false;
+  clearTimeout(root.__ehplusStorageLimitTimer);
+  const raw = drawerValue(root, 'storageLimitValue');
+  const value = Number(raw);
+  const settings = root.__ehplusState.settings;
+  // 清空输入框是编辑中的中间状态，不能当作 0 字节的缓存上限。
+  if (raw === '' || !Number.isInteger(value) || value < 0) {
+    root.__ehplusPendingLimit = null;
+    if (commit) syncStorageLimitControls(root, settings);
+    return true;
+  }
+  const limit = { storageLimitValue: value, storageLimitUnit: drawerValue(root, 'storageLimitUnit') };
+  if (!root.__ehplusPendingLimit && value === settings.storageLimitValue && limit.storageLimitUnit === settings.storageLimitUnit) return true;
+  root.__ehplusPendingLimit = limit;
+  const save = () => applyDrawerSettings(root, t(root, 'applied'), limit);
+  if (commit) save();
+  else root.__ehplusStorageLimitTimer = setTimeout(save, 250);
+  return true;
+}
+
+async function applyDrawerSettings(root, message, limit = null) {
   setDrawerStatus(root, t(root, 'applying'));
   const response = await chrome.runtime.sendMessage({
     type: 'EHPLUS_UPDATE_SETTINGS',
-    settings: readDrawerSettings(root)
-  });
+    settings: limit ?? readDrawerSettings(root)
+  }).catch(() => null);
+  if (limit && root.__ehplusPendingLimit !== limit) return response;
+  if (limit) root.__ehplusPendingLimit = null;
   if (response?.ok) {
-    syncReaderCacheFirstSetting(response.state?.settings);
-    syncBuiltInAutoPagerFromState(response.state, window.__EHPLUS_RUNTIME__?.pageSessionId ?? '');
     root.__ehplusState = response.state;
-    renderPanel(root, response.state);
+    if (limit) {
+      syncStorageLimitControls(root, response.state.settings);
+      renderStorage(root, response.state);
+      renderStorageAddress(root, response.state);
+    } else {
+      syncReaderCacheFirstSetting(response.state?.settings);
+      syncBuiltInAutoPagerFromState(response.state, window.__EHPLUS_RUNTIME__?.pageSessionId ?? '');
+      renderPanel(root, response.state);
+    }
     setDrawerStatus(root, message);
     flashStatus(root, message);
     return response;
@@ -4318,8 +4410,6 @@ function readDrawerSettings(root) {
   return {
     language: drawerValue(root, 'language'),
     storageMode: drawerValue(root, 'storageMode'),
-    storageLimitValue: numberSetting(root, 'storageLimitValue'),
-    storageLimitUnit: drawerValue(root, 'storageLimitUnit'),
     directoryCacheEnabled: drawerValue(root, 'storageMode') === 'directory' && Boolean(root.__ehplusDirectoryLabel),
     directoryLabel: root.__ehplusDirectoryLabel ?? '',
     deleteOldCacheAfterMigration: drawerChecked(root, 'deleteOldCacheAfterMigration'),
@@ -5133,7 +5223,7 @@ function syncControlsFromState(root, state) {
   setChecked(root, 'preloadQueueDisplayEnabled', settings.preloadQueueDisplayEnabled === true);
   setValue(root, 'globalConcurrency', settings.globalConcurrency ?? 5);
   setChecked(root, 'concurrencyDisplayEnabled', settings.concurrencyDisplayEnabled === true);
-  setValue(root, 'pageOffset', settings.pageOffset ?? 24);
+  setValue(root, 'pageOffset', settings.pageOffset ?? 0);
   setChecked(root, 'blobCacheEnabled', settings.blobCacheEnabled !== false);
   setChecked(root, 'externalImageCacheFillEnabled', settings.externalImageCacheFillEnabled !== false);
   setValue(root, 'autoPagerRemain', settings.autoPagerRemain ?? 1);
@@ -5149,8 +5239,7 @@ function syncControlsFromState(root, state) {
   setValue(root, 'logLimitValue', settings.logLimitValue ?? 100);
   setSelect(root, 'logLimitUnit', settings.logLimitUnit ?? 'MB');
   setSelect(root, 'storageMode', settings.storageMode ?? 'indexeddb');
-  setValue(root, 'storageLimitValue', settings.storageLimitValue ?? 2);
-  setSelect(root, 'storageLimitUnit', settings.storageLimitUnit ?? 'GB');
+  syncStorageLimitControls(root, settings);
   root.__ehplusDirectoryLabel = normalizeDirectoryLabel(settings.directoryLabel ?? state?.migration?.targetDirectoryLabel ?? '');
   renderStorageAddress(root, state);
   setSelect(root, 'cleanupScope', settings.cleanupScope ?? 'all');
@@ -5427,6 +5516,10 @@ function statsFieldEntries(root, stats) {
   const readerReads = stats.readerReads ?? 0;
   const readerHits = stats.readerHits ?? 0;
   const galleryResourceReads = stats.galleryResourceReads ?? 0;
+  const b = stats.benefit || {};
+  const u = stats.usage || {};
+  const en = languageOf(root) === 'en-US';
+  const causes = [b.absent, b.unavailable, b.timeout, b.other].map(n => n || 0);
   return [
     [t(root, 'readerReads'), formatNumber(root, readerReads), 'readerReads'],
     [t(root, 'readerHits'), formatNumber(root, readerHits), 'readerHits'],
@@ -5437,7 +5530,15 @@ function statsFieldEntries(root, stats) {
       `${formatNumber(root, readerHits)} / ${formatNumber(root, readerReads)}`
     ],
     [t(root, 'galleryReads'), formatNumber(root, stats.galleryReads ?? 0), 'galleryReads'],
-    [t(root, 'galleryCache'), formatNumber(root, galleryResourceReads), 'galleryCache']
+    [t(root, 'galleryCache'), formatNumber(root, galleryResourceReads), 'galleryCache'],
+    [t(root, 'deliveryBytes'), formatBytes(b.bytes || 0), 'deliveryBytes'],
+    [t(root, 'usefulPreload'), u.preloaded ? formatPercent(u.viewed / u.preloaded) : '—',
+      'usefulPreload', (u.viewed || 0) + ' / ' + (u.preloaded || 0)],
+    [t(root, 'unusedPreload'), formatBytes(u.unusedBytes || 0), 'unusedPreload'],
+    [t(root, 'meanCacheTime'), b.samples ? (b.elapsed / b.samples).toFixed(1) + ' ms' : '—', 'meanCacheTime'],
+    [t(root, 'missBreakdown'), causes.join(' / '), 'missBreakdown',
+      en ? 'Absent / File / Timeout / Other' : '无记录 / 文件 / 超时 / 其他'],
+    [t(root, 'readerRetries'), formatNumber(root, stats.retries || 0), 'readerRetries']
   ];
 }
 
@@ -5652,15 +5753,13 @@ function renderMatrix(root) {
 function matrixStates(state, depth, pageUrl = location.href) {
   const exactStates = exactReaderMatrixStates(state, depth, pageUrl);
   if (exactStates.length > 0) return exactStates;
-  const storage = state?.storage ?? {};
-  const imageRecords = Math.max(0, Number(storage.imageRecords) || 0);
-  const metadataRecords = Math.max(0, Number(storage.metadataRecords) || 0);
-  const queued = Math.max(0, Number(state?.counters?.requestCount ?? state?.counters?.simulatedRequestCount) || 0);
+  const gid = galleryGidFromUrl(pageUrl);
+  const records = (state?.storage?.readerRecords ?? []).filter(item => String(item.gid) === gid);
   const states = [];
-
-  pushMatrixStates(states, 'cached', imageRecords);
-  pushMatrixStates(states, 'meta', Math.max(0, metadataRecords - imageRecords));
-  pushMatrixStates(states, 'queued', queued);
+  pushMatrixStates(states, 'cached', records.filter(item => item.hasImage).length);
+  pushMatrixStates(states, 'meta', records.filter(item => !item.hasImage).length);
+  const session = window.__EHPLUS_RUNTIME__?.pageSessionId;
+  pushMatrixStates(states, 'queued', state?.preloadLive?.sessions?.[session]?.pending || 0);
 
   if (states.length === 0) {
     states.push(matrixCellState(state?.settings?.preloadEnabled === false ? 'paused' : 'idle'));
@@ -5681,7 +5780,7 @@ function pushMatrixStates(states, state, count) {
 function exactReaderMatrixStates(state, depth, pageUrl) {
   const current = parseReaderPage(pageUrl);
   const records = Array.isArray(state?.storage?.readerRecords) ? state.storage.readerRecords : [];
-  if (!current || records.length === 0) return [];
+  if (!current) return [];
   const byPage = new Map();
   records.forEach((record) => {
     if (String(record?.gid ?? '') !== current.gid) return;
@@ -5689,13 +5788,14 @@ function exactReaderMatrixStates(state, depth, pageUrl) {
     if (!Number.isSafeInteger(pageNo) || pageNo < 1) return;
     byPage.set(pageNo, record);
   });
-  if (byPage.size === 0) return [];
+  const offset = Number(state?.settings?.pageOffset) || 0;
   const limit = Math.min(depth, 24);
   const states = [];
   for (let index = 0; index < limit; index += 1) {
-    const actualPage = current.pageNo + index;
+    const actualPage = current.pageNo + offset + index;
     const record = byPage.get(actualPage);
-    states.push(matrixCellState(record ? (record.hasImage ? 'cached' : 'meta') : 'prefetch', actualPage));
+    states.push(matrixCellState(record ? (record.hasImage ? 'cached' : 'meta') :
+      state?.settings?.preloadEnabled === false ? 'paused' : 'prefetch', actualPage));
   }
   return states;
 }

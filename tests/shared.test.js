@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, createPublicKey } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -71,12 +72,14 @@ import {
   compareVersions,
   isAllowedGithubDownloadUrl,
   isSelectedReleaseDownloadUrl,
+  reconcileCachedUpdateCheck,
   selectReleaseAsset
 } from '../shared/release-update.js';
 import {
   buildExternalImageCacheFillRecord,
   buildExternalResourceCacheFillRecord,
   classifyEhPage,
+  createIndexedDbPreloadStore,
   createPreloadRequestGateFetch,
   hydratePreloadRecord,
   parseGalleryHtml,
@@ -103,7 +106,27 @@ import { imageCleanupZeroDayMessage, parseNonNegativeIntegerDays } from '../shar
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-test('release version 1.0.3 stays synchronized across metadata and runtime surfaces', async () => {
+test('the packaged public key pins the extension ID independently of the install path', async () => {
+  const { key } = JSON.parse(await readFile(join(root, 'extension', 'manifest.json'), 'utf8'));
+  const der = Buffer.from(key, 'base64');
+  const publicKey = createPublicKey({ key: der, type: 'spki', format: 'der' });
+  assert.equal(publicKey.asymmetricKeyType, 'rsa');
+  assert.equal(publicKey.export({ type: 'spki', format: 'der' }).toString('base64'), key);
+  const hex = createHash('sha256').update(der).digest('hex').slice(0, 32);
+  const id = hex.replace(/./g, char => 'abcdefghijklmnop'[parseInt(char, 16)]);
+  assert.equal(id, 'bbpimijaokfnmcfjinjhifoodpbgcemk');
+});
+
+test('changed builds increment the patch once and respect an explicit higher version', async () => {
+  const { nextBuildVersion } = await import('../scripts/build-version.mjs');
+  const previous = { version: '1.1.9', sha256: 'old' };
+  assert.equal(nextBuildVersion('1.1.9', previous, 'new'), '1.1.10');
+  assert.equal(nextBuildVersion('1.1.9', previous, 'old'), '1.1.9');
+  assert.equal(nextBuildVersion('1.2.0', previous, 'new'), '1.2.0');
+  assert.equal(nextBuildVersion('1.1.0', null, 'first'), '1.1.1');
+});
+
+test('release version stays synchronized across metadata and runtime surfaces', async () => {
   const [packageJson, manifest, serviceWorker, contentScript, popupScript, popupHtml] = await Promise.all([
     readFile(join(root, 'package.json'), 'utf8').then(JSON.parse),
     readFile(join(root, 'extension', 'manifest.json'), 'utf8').then(JSON.parse),
@@ -113,17 +136,19 @@ test('release version 1.0.3 stays synchronized across metadata and runtime surfa
     readFile(join(root, 'extension', 'popup.html'), 'utf8')
   ]);
 
-  assert.equal(packageJson.version, '1.0.3');
+  assert.match(packageJson.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(packageJson.description, 'Official 1.0.3 build for EH-Plus.');
+  assert.equal(packageJson.description, 'Official ' + packageJson.version + ' build for EH-Plus.');
   assert.equal(manifest.name, 'EH-Plus');
   assert.equal(manifest.action.default_title, 'EH-Plus');
   assert.match(serviceWorker, /const EXTENSION_VERSION = chrome\.runtime\.getManifest\(\)\.version;/);
   assert.match(serviceWorker, /function normalizeState\(value\)[\s\S]*?extensionVersion: EXTENSION_VERSION,/);
   assert.match(serviceWorker, /currentVersion: EXTENSION_VERSION,/);
-  assert.equal((contentScript.match(/\?\? '1\.0\.3'/g) ?? []).length, 2);
+  assert.equal(contentScript.split("getManifest?.().version ?? '" + manifest.version + "'").length - 1, 2);
   assert.equal((popupScript.match(/mode: chrome\.runtime\.getManifest\(\)\.version/g) ?? []).length, 2);
-  assert.match(popupHtml, /data-i18n="mode">1\.0\.3<\/p>/);
+  assert.ok(popupHtml.includes('data-i18n="mode">' + manifest.version + '</p>'));
+  const readme = await readFile(join(root, 'extension', 'README.md'), 'utf8');
+  assert.ok(readme.includes('Manifest V3 ' + manifest.version + ' extension build'));
 });
 
 test('build entrypoints use one fixed EH-Plus folder and create one fixed Release ZIP', async () => {
@@ -134,15 +159,15 @@ test('build entrypoints use one fixed EH-Plus folder and create one fixed Releas
   ]);
 
   assert.match(buildAll, /const packageName = 'EH-Plus';/);
-  assert.match(buildSync, /const packageName = 'EH-Plus';/);
-  assert.match(buildPowerShell, /\$packageName = 'EH-Plus'/);
-  assert.doesNotMatch(buildPowerShell, /generate-icons\.ps1'\)\r?\nif \(\$LASTEXITCODE -ne 0\)/);
-
+  assert.match(buildSync, /import '\.\/build-all\.mjs'/);
+  assert.match(buildPowerShell, /node .*build-all\.mjs/);
   const buildSources = [buildAll, buildSync, buildPowerShell].join('\n');
-  assert.doesNotMatch(buildSources, /EH-Plus-extension-v/);
-  assert.equal((buildSources.match(/\bzipPath\b/g) ?? []).length >= 3, true);
-  assert.equal((buildSources.match(/Compress-Archive/g) ?? []).length >= 3, true);
-  assert.equal((buildSources.match(/Created release ZIP/g) ?? []).length >= 3, true);
+  assert.doesNotMatch(buildSources, /EH-Plus-extension-v|Downloads|USERPROFILE/i);
+  assert.match(buildAll, /join\(root, 'dist', packageName\)/);
+  assert.match(buildAll, /join\(root, 'dist', packageName \+ '\.zip'\)/);
+  assert.match(buildAll, /Compress-Archive/);
+  assert.match(buildAll, /Created release ZIP/);
+  assert.match(buildAll, /\['--test'\]/);
 });
 
 test('textual project branding uses EH-Plus and reserves the old glyph for icon artwork', async () => {
@@ -191,7 +216,7 @@ test('published icon workflow uses only the formal icon source and excludes desi
   assert.doesNotMatch(generator, /icons[/\\]candidates|candidates[/\\]candidate-/);
   assert.doesNotMatch(generator, /'icon-1024\.png'\s*=\s*1024/);
 
-  for (const buildSource of [buildAll, buildSync, buildPowerShell]) {
+  for (const buildSource of [buildAll]) {
     assert.match(buildSource, /icons?[',)]*,?\s*['"]?candidates|icons[/\\]candidates/);
     assert.match(buildSource, /icon-1024\.png/);
     assert.match(buildSource, /icon-applied-preview\.png/);
@@ -251,6 +276,31 @@ test('release update helpers prefer EH-Plus.zip and retain existing Release comp
     updateAvailable: true,
     downloadUrl: fixedUrl
   }), false);
+});
+
+test('cached update results are reconciled against the installed extension version', async () => {
+  const staleResult = reconcileCachedUpdateCheck({
+    ok: true,
+    currentVersion: '1.0.1',
+    latestVersion: '1.0.2',
+    updateAvailable: true
+  }, '1.0.3');
+
+  assert.equal(staleResult.currentVersion, '1.0.3');
+  assert.equal(staleResult.latestVersion, '1.0.2');
+  assert.equal(staleResult.updateAvailable, false);
+  assert.equal(reconcileCachedUpdateCheck({
+    ok: true,
+    latestVersion: '1.0.4',
+    updateAvailable: false
+  }, '1.0.3').updateAvailable, true);
+  assert.equal(reconcileCachedUpdateCheck(null, '1.0.3'), null);
+
+  const serviceWorker = await readFile(join(root, 'extension', 'service-worker.js'), 'utf8');
+  assert.match(
+    serviceWorker,
+    /lastUpdateCheck: reconcileCachedUpdateCheck\(value\?\.about\?\.lastUpdateCheck, EXTENSION_VERSION\)/
+  );
 });
 
 test('formats byte sizes with one decimal and TB maximum unit', () => {
@@ -2899,6 +2949,157 @@ test('directory preload store stores multiple pages for the same gid in one reco
   assert.equal((await store.get('2786404:3')).imageUrl, 'https://example.test/3.webp');
   assert.equal((await store.getByResourceKey('https://example.test/3.webp')).pageKey, '2786404:3');
   assert.deepEqual((await store.list()).map((record) => record.pageKey), ['2786404:2', '2786404:3']);
+});
+
+test('history listing reads only the history key range from IndexedDB', async (t) => {
+  const previousKeyRange = globalThis.IDBKeyRange;
+  globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+  t.after(() => {
+    if (previousKeyRange === undefined) delete globalThis.IDBKeyRange;
+    else globalThis.IDBKeyRange = previousKeyRange;
+  });
+  const records = [
+    { pageKey: '9002001:1', imageBlob: new Blob(['cached-image']) },
+    { pageKey: 'gallery:9002001:fixture-token' },
+    { pageKey: 'history:9002001', title: 'First history' },
+    { pageKey: 'history:9002002', title: 'Second history' },
+    { pageKey: 'resource:https://cache.example.test/image.webp' }
+  ];
+  const store = createIndexedDbPreloadStore({
+    transaction() {
+      return {
+        objectStore() {
+          return {
+            getAll(range) {
+              assert.ok(range, 'history must not load the entire image cache');
+              return idbSuccess(records.filter(({ pageKey }) => pageKey >= range.lower && pageKey <= range.upper));
+            }
+          };
+        }
+      };
+    }
+  });
+
+  assert.deepEqual((await store.listHistory()).map(({ pageKey }) => pageKey), ['history:9002001', 'history:9002002']);
+});
+
+test('history listing skips image indexes and preserves legacy directory histories', async () => {
+  const root = new FakeDirectoryHandle('history-cache');
+  const recordsDir = await root.getDirectoryHandle('records', { create: true });
+  const gidDir = await recordsDir.getDirectoryHandle('gid', { create: true });
+  const urlDir = await recordsDir.getDirectoryHandle('url', { create: true });
+  const imagesDir = await root.getDirectoryHandle('images', { create: true });
+  await writeFakeJsonFile(recordsDir, 'history-9002001.json', { pageKey: 'history:9002001', title: 'Legacy copy' });
+  await writeFakeJsonFile(gidDir, 'history-9002001.json', { pageKey: 'history:9002001', title: 'Current copy' });
+  await writeFakeJsonFile(recordsDir, 'history-9002002.json', { pageKey: 'history:9002002', title: 'Legacy history' });
+  await writeFakeBlobFile(gidDir, 'history-9002003.json', new Blob(['partial json']));
+  await writeFakeJsonFile(gidDir, 'history-9002004.json.crswap', { pageKey: 'history:9002004' });
+  for (let gid = 9003000; gid < 9003300; gid += 1) {
+    await writeFakeJsonFile(gidDir, `gid-${gid}.json`, { directoryGroupKind: 'gid-pages', gid: String(gid), pages: {} });
+    await writeFakeJsonFile(urlDir, `url-${gid}.json`, { directoryIndexOnly: true });
+  }
+
+  const store = await createDirectoryPreloadStore(root, { initialize: false });
+  assert.equal(directoryEntryScanCount(root), 0, 'opening history must not start image migrations');
+  const histories = await store.listHistory();
+  assert.deepEqual(histories.map(({ pageKey, title }) => ({ pageKey, title })), [
+    { pageKey: 'history:9002001', title: 'Current copy' },
+    { pageKey: 'history:9002002', title: 'Legacy history' }
+  ]);
+  assert.equal(urlDir.entriesCalls, 0);
+  assert.equal(imagesDir.entriesCalls, 0);
+  for (const [name, handle] of gidDir.children) {
+    if (!/^history-\d+\.json$/.test(name)) assert.equal(handle.getFileCalls, 0, name);
+  }
+
+  // A history read must not mark the normal store's migration as completed.
+  await createDirectoryPreloadStore(root);
+  assert.ok(urlDir.entriesCalls > 0);
+  assert.equal((await store.get('history:9002002')).title, 'Legacy history');
+});
+
+test('history listing completes while an unrelated image migration is stalled', async () => {
+  const root = new FakeDirectoryHandle('busy-cache');
+  const recordsDir = await root.getDirectoryHandle('records', { create: true });
+  const gidDir = await recordsDir.getDirectoryHandle('gid', { create: true });
+  await writeFakeJsonFile(gidDir, 'history-9002001.json', { pageKey: 'history:9002001', title: 'Available history' });
+  await writeFakeJsonFile(gidDir, 'gid-9002001.json', { directoryGroupKind: 'gid-pages', gid: '9002001', pages: {} });
+  const imageIndex = gidDir.children.get('gid-9002001.json');
+  const getFile = imageIndex.getFile.bind(imageIndex);
+  let releaseMigration;
+  let migrationStarted;
+  const blocked = new Promise((resolve) => { migrationStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseMigration = resolve; });
+  imageIndex.getFile = async () => {
+    migrationStarted();
+    await gate;
+    return getFile();
+  };
+  const initializing = createDirectoryPreloadStore(root);
+  await blocked;
+  let timer;
+  try {
+    const result = await Promise.race([
+      createDirectoryPreloadStore(root, { initialize: false }).then((store) => store.listHistory()),
+      new Promise((resolve) => { timer = setTimeout(() => resolve('message-timeout'), 500); })
+    ]);
+    assert.notEqual(result, 'message-timeout');
+    assert.equal(result[0].title, 'Available history');
+  } finally {
+    clearTimeout(timer);
+    releaseMigration();
+    await initializing;
+  }
+});
+
+test('history handlers preserve sorting and limits without reading image records or rescanning', async () => {
+  const source = await readFile(join(root, 'extension', 'service-worker.js'), 'utf8');
+  const historySource = source.slice(source.indexOf('function historyPageKey('), source.indexOf('function buildFrequentWatchInput('));
+  const records = new Map([
+    ['history:9002001', { pageKey: 'history:9002001', gid: '9002001', historyLastVisitedAt: 100, historyVisitCount: 9 }],
+    ['history:9002002', { pageKey: 'history:9002002', gid: '9002002', historyLastVisitedAt: 200, historyVisitCount: 2 }],
+    ['history:9002003', { pageKey: 'history:9002003', gid: '9002003', historyLastVisitedAt: 300, historyVisitCount: 1 }],
+    ['9002001:1', { pageKey: '9002001:1', imageBlob: new Blob(['keep-image']) }]
+  ]);
+  let listCalls = 0;
+  const store = {
+    async list() { assert.fail('history handler scanned the full cache'); },
+    async listHistory() {
+      listCalls += 1;
+      return [...records.values()].filter(({ pageKey }) => pageKey.startsWith('history:'));
+    },
+    async deleteMany(items) { items.forEach(({ pageKey }) => records.delete(pageKey)); }
+  };
+  const state = { settings: { historyLimit: 2, language: 'en-US' } };
+  const sandbox = {
+    HISTORY_RECORD_KIND: 'history',
+    DEFAULT_SETTINGS: { historyLimit: 100 },
+    normalizePositiveInteger: (value, fallback) => Number.isSafeInteger(value) && value > 0 ? value : fallback,
+    getState: async () => state,
+    createActivePreloadStore: async (_settings, options) => {
+      assert.equal(options?.initialize, false, 'history must not wait for image migrations');
+      return store;
+    },
+    updateState: async (mutator) => mutator(state),
+    addLog: (current) => current
+  };
+  vm.runInNewContext(historySource, sandbox);
+
+  const recent = await sandbox.handleHistoryList({ sortBy: 'lastVisited' });
+  assert.equal(recent.ok, true);
+  assert.equal(recent.total, 2);
+  assert.equal(recent.language, 'en-US');
+  assert.deepEqual(Array.from(recent.entries, ({ gid }) => gid), ['9002003', '9002002']);
+  assert.equal(listCalls, 1, 'trimming should reuse the history snapshot');
+  assert.equal(records.has('history:9002001'), false);
+  assert.equal(records.has('9002001:1'), true);
+
+  const frequent = await sandbox.handleHistoryList({ sortBy: 'visitCount' });
+  assert.deepEqual(Array.from(frequent.entries, ({ gid }) => gid), ['9002002', '9002003']);
+  const cleared = await sandbox.handleHistoryClear({});
+  assert.equal(cleared.removed, 2);
+  assert.equal(records.has('9002001:1'), true);
+  assert.equal((await sandbox.handleHistoryList({})).total, 0);
 });
 
 test('directory preload store serializes concurrent initialization for one directory', async () => {

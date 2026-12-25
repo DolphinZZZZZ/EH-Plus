@@ -389,3 +389,38 @@ a.card-title:hover {
     height: 106px;
   }
 }
+
+[hidden] { display: none !important; }
+.library-tools {
+  max-width: 860px;
+  margin: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+.library-tools > *, .library-button {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #2c2c32;
+  color: var(--text);
+  border: 1px solid var(--divider);
+  cursor: pointer;
+  font: inherit;
+}
+#find { flex: 1 1 200px; min-width: 0; cursor: text; }
+#manage, .library-button:hover { background: #443276; color: #ede8ff; }
+button:active { scale: .96; }
+button:disabled { opacity: .65; }
+.card-actions { flex-wrap: wrap; }
+.card-actions > * { min-height: 40px; display: inline-flex; align-items: center; }
+.read-progress, .cache-info, .topbar-count { font-variant-numeric: tabular-nums; }
+.read-progress, .cache-info { color: #c7b7ff; margin-top: 8px; }
+.read-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.read-progress progress { width: min(140px, 35vw); accent-color: #9e7aff; }
+.cache-info summary { cursor: pointer; padding: 8px 0; }
+.cache-info details { overflow-wrap: anywhere; }
+#notice { text-align: center; margin: 12px; color: #e3d8ff; }
+.card-thumb img { outline: 1px solid #ffffff1a; outline-offset: -1px; }
+@media (max-width: 600px) { .topbar { position: static; } #find { flex-basis: 100%; } }
