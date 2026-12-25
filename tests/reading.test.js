@@ -17,6 +17,38 @@ const page = n => 'https://e-hentai.org/s/mock/601-' + n;
 const image = 'https://example.test/2.jpg';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('100-page warm read waits for the first image then stitches 99 pages locally without HTTP', async () => {
+  let finishFirst;
+  let inserted = 0;
+  let queries = 0;
+  const reader = { pageKey: '601:1', query: new Promise(resolve => { finishFirst = resolve; }) };
+  const anchor = { after() { inserted++; } };
+  const document = { documentElement: { dataset: {} }, querySelector: () => anchor };
+  const api = functions(content, ['createBuiltInAutoPagerController', 'yieldLocalReaderCacheFirstToBuiltInAutoPager',
+    'parseReaderPageKey', 'parseReaderPage', 'normalizeBuiltInAutoPagerSettings', 'positiveInteger',
+    'positiveNumber', 'nonNegativeInteger', 'isUsableCacheHit'], {
+    document, location: { href: page(1) }, URL, window: { addEventListener() {} },
+    localReaderCacheFirstState: reader, waitForLocalReaderCacheFirstNetworkBlockRelease: async () => {},
+    readerNextUrlFromDocument: () => page(2), reportBuiltInAutoPagerStatus() {}, isReaderCacheFirstEnabled: () => true,
+    queryInternalPageCache: async key => {
+      queries++;
+      const n = Number(key.split(':')[1]);
+      return { hit: true, delivery: { url: 'data:image/jpeg;base64,YQ==' }, navigation: { nextReaderUrl: page(Math.min(n + 1, 100)) } };
+    },
+    localReaderFragment: () => ({}), requestAnimationFrame() {}, refreshBuiltInAutoPagerSeparatorIcons() {},
+    scheduleExternalImageCacheFillReport() {}, retryFailedBuiltInAutoPagerImages() {}, clearTimeout() {}, setTimeout() {},
+    fetch: () => assert.fail('HTTP request'), chrome: { runtime: { sendMessage: () => assert.fail('network fallback') } }
+  });
+  api.createBuiltInAutoPagerController('test', { autoPagerImmediateEnabled: true, autoPagerImmediatePages: 99 }).start();
+  await wait(0);
+  assert.equal(queries, 0);
+  assert.equal(document.documentElement.dataset.ehplusOwnAutoPager, undefined);
+  finishFirst();
+  await wait(0);
+  assert.equal(queries, 99);
+  assert.equal(inserted, 99);
+});
+
 test('one candidate survives asynchronous reconciliation once, even in two reader tabs', async () => {
   const first = classifyEhPage(page(1));
   const map = new Map([[first.pageKey, { nextReaderUrl: page(2), prevReaderUrl: null }]]);
@@ -94,6 +126,7 @@ test('default storage ignores an authorized previous directory for fast reads an
   const stateMemoryCache = { settings: { storageMode: 'indexeddb', directoryLabel: 'old' } };
   const api = functions(sw, ['createFastPreloadStore', 'queueDirectoryLogsSnapshot'], {
     stateMemoryCache, directorySelectionInProgress: false,
+    activeLoadScope: {}, readerStore: store => store,
     loadWritableDirectoryHandle: () => assert.fail('old directory accessed'),
     openPreloadDb: async () => 'indexeddb', createIndexedDbPreloadStore: db => db
   });

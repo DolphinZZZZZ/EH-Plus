@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2
+
+- Wait for the main image before starting the pager. Stitch pages locally when the image and its verified next link are cached.
+- Share reader HTML and H@H downloads between tabs, viewers, cache fill and preload. Follow shared-image pointers and reuse links from the open page.
+- Batch gallery index reads, reuse recently delivered images, and check capacity incrementally between full inventories.
+
 ## 1.1.1
 
 - Apply storage limit changes without requesting directory access. Keep the new limit when reauthorizing the same directory or finishing a migration.

@@ -41,12 +41,19 @@ import {
   classifyEhPage,
   createPreloadRequestGateFetch,
   createIndexedDbPreloadStore,
+  fetchReaderDocument,
+  hydratePreloadRecord,
+  isReaderImageUrl,
+  loadReaderImageForDisplay,
   openPreloadDb,
+  readerNavigation,
+  resolveImageRecord,
   runPreloadFromContext,
   sharePageLoad,
   stripImageFromRecord,
   summarizePreloadRecords
 } from './preload-engine.js';
+import { hasBudgetHeadroom, readerStore } from './reader-memory.js';
 import {
   applyDirectoryAuthorizationRuntime,
   createDirectoryPreloadStore,
@@ -593,6 +600,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
 });
 
 function internalMessageResponseTimeoutMs(message) {
+  if (message?.type === 'EHPLUS_READER_IMAGE' || message?.type === 'EHPLUS_READER_DOCUMENT') return 15000;
   if (message?.type === 'EHPLUS_READER_CACHE_FIRST_BLOCK') return 600;
   if (message?.type === 'EHPLUS_GET_STATE') return 900;
   if (message?.type === 'EHPLUS_LIBRARY') return 60000;
@@ -676,6 +684,15 @@ async function handleMessage(message, sender) {
 
   if (message?.type === INTERNAL_CACHE_QUERY_TYPE) {
     return handleInternalCacheQuery(message, sender);
+  }
+  if (message?.type === 'EHPLUS_READER_IMAGE' || message?.type === 'EHPLUS_READER_DOCUMENT') {
+    return handleReaderDelivery(message, sender);
+  }
+  if (message?.type === 'EHPLUS_GALLERY_INDEX') {
+    const keys = [...new Set(message.keys.slice(0, 48).map(normalizePageKey).filter(Boolean))];
+    const store = await createFastPreloadStore();
+    const records = await store.getMany(keys);
+    return { keys: records.filter(row => row?.canonicalPageKey || recordHasStoredImage(row)).map(row => row.pageKey) };
   }
 
   if (message?.type === AUTOPAGER_PAGE_SESSION_STARTED_TYPE) {
@@ -1661,7 +1678,7 @@ async function handleReaderCacheFirstBlockMessage(message, sender) {
     return { ok: false, error: 'missing-tab-id' };
   }
   if (message.action === 'release') {
-    releaseReaderCacheFirstBlock(tabId).catch((error) => {
+    await releaseReaderCacheFirstBlock(tabId).catch((error) => {
       appendErrorLog({ type: 'EHPLUS_READER_CACHE_FIRST_BLOCK_RELEASE', tabId }, sender, error).catch(() => {});
     });
     return { ok: true, blocked: false, accepted: true };
@@ -1840,6 +1857,14 @@ async function handleCooperativeCacheQuery(message, sender) {
       });
     // 快速路径先回包，统计在后台补记（读取本地缓存也算一次图片访问）。
     response.timing = { ...response.timing, totalMs: Date.now() - startedAt };
+    if (message.readerNavigation === true) {
+      const page = classifyEhPage(message.pageUrl);
+      const row = fastCache.records.find(item => item.pageKey === page?.pageKey);
+      if (page?.type === 'reader' && row && classifyEhPage(row.pageUrl)?.token === page.token) {
+        response.navigation = readerNavigation(page, row);
+        if (!response.hit && isReaderImageUrl(row.imageUrl)) response.indexedUrl = row.imageUrl;
+      }
+    }
     scheduleFastCacheStatsUpdate(response, message, sender, statsMode);
     return {
       ...response,
@@ -1926,6 +1951,38 @@ function scheduleFastCacheStatsUpdate(response, message, sender, statsMode) {
   }, 0);
 }
 
+async function handleReaderDelivery(message, sender) {
+  const source = classifyEhPage(sender.url);
+  const page = classifyEhPage(message.pageUrl);
+  if (sender.id !== chrome.runtime.id || source?.type !== 'reader' || page?.type !== 'reader'
+    || source.origin !== page.origin || source.gid !== page.gid || !isReaderPageUrlForCacheFirst(page.url)) return null;
+  const { settings } = await getState();
+  if (!settings.readerCacheFirstEnabled || !settings.blobCacheEnabled || !settings.externalImageCacheFillEnabled) return null;
+  const store = await createManagedPreloadStore(settings);
+  const fetchImpl = createPreloadSlotAwareFetch(fetch, {
+    tabId: sender.tab?.id, limit: globalPreloadConcurrencyLimit, foreground: true
+  });
+  if (message.type === 'EHPLUS_READER_DOCUMENT') {
+    const { html, parsed } = await fetchReaderDocument(fetchImpl, page, { store });
+    const navigation = readerNavigation(page, parsed);
+    if (message.hasLocalImage && navigation.nextReaderUrl) {
+      const existing = await store.get(page.pageKey);
+      if (existing) await store.put({ ...existing, pageUrl: page.url, ...navigation });
+    }
+    return { html, navigation };
+  }
+  if (!isReaderImageUrl(message.imageUrl)) return null;
+  const record = await loadReaderImageForDisplay(store, page, message.imageUrl, message.navigation, fetchImpl,
+    error => appendErrorLog({ type: 'EHPLUS_READER_IMAGE_WRITE' }, sender, error).catch(() => {}));
+  scheduleBackgroundTask(message, sender, async () => {
+    await store.session.writes;
+    await syncPreloadCacheState({ maxAgeMs: 3000 });
+  }, 100);
+  // The directory adapter can only hydrate records already persisted as files.
+  const delivered = record.imageBlob ? await hydratePreloadRecord(record) : await store.hydrate(record);
+  return { url: delivered?.dataUrl ?? null };
+}
+
 async function handleInternalCacheQuery(message, sender) {
   return handleCooperativeCacheQuery({
     ...message,
@@ -1965,7 +2022,7 @@ async function loadFastCooperativeCacheRecords(message) {
     if (pageKey && typeof store.get === 'function') {
       reads.push((async () => {
         const pageStartedAt = Date.now();
-        const pageRecord = await withTimeout(store.get(pageKey), FAST_CACHE_RECORD_TIMEOUT_MS, null);
+        const pageRecord = await withTimeout(store.readFast(pageKey), FAST_CACHE_RECORD_TIMEOUT_MS, null);
         timing.pageIndexReadMs = Date.now() - pageStartedAt;
         return pageRecord;
       })());
@@ -1981,8 +2038,8 @@ async function loadFastCooperativeCacheRecords(message) {
     const indexRecords = await Promise.all(reads);
     for (const record of indexRecords) addRecord(record);
 
-    for (const record of records.slice()) {
-      if (record.canonicalPageKey) addRecord(await store.get(record.canonicalPageKey));
+    for (const record of records) {
+      if (record.canonicalPageKey && !seen.has(record.canonicalPageKey)) addRecord(await store.readFast(record.canonicalPageKey));
     }
     timing.indexReadMs = Date.now() - startedAt;
     timing.indexReadOk = true;
@@ -2285,12 +2342,19 @@ async function runPreloadForPage(message, sender, detectionGate = null) {
   const tabId = Number.isSafeInteger(sender?.tab?.id) ? sender.tab.id : null;
   if (tabId != null) {
     const probe = await queryPageNetworkActivity(tabId, {
+      includeNavigation: true,
       pageSessionId: message?.pageSessionId ?? '',
       pageUrl: message?.url ?? '',
       observedAt: Date.now()
     });
     if (probe?.pageSessionMatched === false) {
       return null;
+    }
+    if (probe?.url === context.url) {
+      context.navigation = probe.navigation;
+      context.readerUrls = probe.readerUrls;
+      context.title = probe.title;
+      context.originalTitle = probe.originalTitle;
     }
   }
 
@@ -2381,7 +2445,7 @@ function preloadTabIsFocused(tabId) {
   return preloadScheduler.focusedTabId == null || tabId == null || tabId === preloadScheduler.focusedTabId;
 }
 
-function acquirePreloadSlot(tabId, limit) {
+function acquirePreloadSlot(tabId, limit, foreground = false) {
   const scheduler = preloadScheduler;
   scheduler.limit = normalizePositiveInteger(limit, 5);
   if (scheduler.inFlight < scheduler.limit && (preloadTabIsFocused(tabId) || scheduler.waiters.length === 0)) {
@@ -2389,7 +2453,7 @@ function acquirePreloadSlot(tabId, limit) {
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
-    const waiter = { tabId, resolve, timer: 0 };
+    const waiter = { tabId, resolve, timer: 0, foreground };
     waiter.timer = setTimeout(() => {
       const index = scheduler.waiters.indexOf(waiter);
       if (index >= 0) scheduler.waiters.splice(index, 1);
@@ -2408,14 +2472,15 @@ function releasePreloadSlot() {
 function wakePreloadWaiters() {
   const scheduler = preloadScheduler;
   while (scheduler.inFlight < scheduler.limit && scheduler.waiters.length > 0) {
-    let index = 0;
-    if (scheduler.focusedTabId != null) {
+    let index = scheduler.waiters.findIndex(waiter => waiter.foreground && preloadTabIsFocused(waiter.tabId));
+    if (index < 0) index = scheduler.waiters.findIndex(waiter => waiter.foreground);
+    if (index < 0 && scheduler.focusedTabId != null) {
       const focusedIndex = scheduler.waiters.findIndex(
         (waiter) => waiter.tabId == null || waiter.tabId === scheduler.focusedTabId
       );
       if (focusedIndex >= 0) index = focusedIndex;
     }
-    const [waiter] = scheduler.waiters.splice(index, 1);
+    const [waiter] = scheduler.waiters.splice(Math.max(0, index), 1);
     clearTimeout(waiter.timer);
     scheduler.inFlight += 1;
     waiter.resolve();
@@ -2426,14 +2491,14 @@ let preloadResumeAt = 0;
 chrome.storage.session?.get('ehplusResumeAt').then((item) => {
   preloadResumeAt = Math.max(preloadResumeAt, Number(item.ehplusResumeAt) || 0);
 }).catch(() => {});
-function createPreloadSlotAwareFetch(fetchImpl, { tabId, limit, validate }) {
+function createPreloadSlotAwareFetch(fetchImpl, { tabId, limit, validate, foreground = false }) {
   return async (url, init) => {
-    await acquirePreloadSlot(tabId, typeof limit === 'function' ? limit() : limit);
+    await acquirePreloadSlot(tabId, typeof limit === 'function' ? limit() : limit, foreground);
     preloadLive.activeRequests += 1;
     try {
       await validate?.();
       if (Date.now() < preloadResumeAt) throw new Error('rate-limited');
-      const response = await fetchImpl(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(60000) });
+      const response = await fetchImpl(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(foreground ? 12000 : 60000) });
       if (response.status === 429 || response.status === 509) {
         const retry = response.headers?.get('retry-after');
         const until = /^\d+$/.test(retry ?? '') ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
@@ -2627,24 +2692,30 @@ async function cacheFillExternalImage(plan, event) {
   const store = await createManagedPreloadStore();
   // 规划 §953：能解析 gid:pageNo 的写永久索引；只有 H@H URL 的写
   // url:<资源URL> 临时记录（TEMPORARY，全部 EH/EX 页面关闭时清理）。
-  const existing = plan.pageKey
+  const lookup = plan.pageKey
     ? await store.get(plan.pageKey)
     : await store.getByResourceKey(plan.resourceKey ?? plan.url);
+  const existing = await resolveImageRecord(store, lookup);
   if (existing && recordHasStoredImage(existing)) {
     return { cached: false, reason: 'existing-record', pageKey: plan.pageKey, url: plan.url };
   }
 
   const load = async () => {
     if (plan.pageKey) {
-      const current = await store.get(plan.pageKey);
-      if (current && recordHasStoredImage(current)) return current;
+      const current = await resolveImageRecord(store, await store.get(plan.pageKey));
+      if (current) return current;
     }
     const fetchImpl = createPreloadSlotAwareFetch(fetch, { tabId: null, limit: globalPreloadConcurrencyLimit });
-    const options = { fetchImpl, source: 'external-image-cache-fill' };
+    const options = { fetchImpl, store, source: 'external-image-cache-fill' };
     const fresh = plan.pageKey
       ? await buildExternalImageCacheFillRecord({ ...event, url: plan.url, imageUrl: plan.url, pageKey: plan.pageKey, pageUrl: event.pageUrl }, options)
       : await buildExternalResourceCacheFillRecord({ url: plan.url, pageUrl: event.pageUrl }, options);
     if (plan.resourceKey) fresh.resourceKey = plan.resourceKey;
+    if (lookup && plan.pageKey) {
+      fresh.nextReaderUrl ||= lookup.nextReaderUrl;
+      fresh.prevReaderUrl ||= lookup.prevReaderUrl;
+      fresh.nlToken ||= lookup.nlToken;
+    }
     fresh.storageClass = plan.storageClass;
     await store.put(fresh);
     return fresh;
@@ -2883,6 +2954,7 @@ async function writeMigrationProgress(progress) {
 
 function normalizeExternalImageCacheFillItem(item) {
   return {
+    navigation: item?.navigation,
     pageKey: typeof item?.pageKey === 'string' ? item.pageKey : '',
     pageUrl: typeof item?.pageUrl === 'string' ? item.pageUrl : '',
     url: typeof item?.imageUrl === 'string' ? item.imageUrl : item?.url,
@@ -3405,24 +3477,24 @@ async function createActivePreloadStore(settings = null, options = {}) {
     const handle = await loadWritableDirectoryHandle();
     if (handle) {
       await syncDirectoryAuthorizationRuntime(activeSettings, true);
-      return createDirectoryPreloadStore(handle, options);
+      return readerStore(await createDirectoryPreloadStore(handle, options), handle);
     }
     await syncDirectoryAuthorizationRuntime(activeSettings, false);
   } else {
     await syncDirectoryAuthorizationRuntime(activeSettings, false);
   }
   const db = await openPreloadDb();
-  return createIndexedDbPreloadStore(db);
+  return readerStore(createIndexedDbPreloadStore(db), activeLoadScope);
 }
 
 async function createFastPreloadStore() {
   const settings = (stateMemoryCache ?? await getState()).settings;
   if (settings.storageMode === 'directory' && settings.directoryLabel) {
     const handle = await loadWritableDirectoryHandle();
-    if (handle) return createDirectoryPreloadStore(handle, { initialize: false });
+    if (handle) return readerStore(await createDirectoryPreloadStore(handle, { initialize: false }), handle);
     syncDirectoryAuthorizationRuntime(settings, false).catch(() => {});
   }
-  return createIndexedDbPreloadStore(await openPreloadDb());
+  return readerStore(createIndexedDbPreloadStore(await openPreloadDb()), activeLoadScope);
 }
 
 async function syncDirectoryAuthorizationRuntime(settings, writable) {
@@ -3458,15 +3530,21 @@ async function createManagedPreloadStore(settings = null) {
   const base = await createActivePreloadStore(activeSettings);
   return {
     ...base,
-    loadScope: base.rootHandle ?? scope,
-    async put(record) {
-      if (scope !== activeLoadScope) throw new Error('preload-cancelled: storage changed');
-      const settings = stateMemoryCache?.settings ?? activeSettings;
-      await ensureCanStoreImageRecord(base, record, settings);
-      if (scope !== activeLoadScope) throw new Error('preload-cancelled: storage changed');
-      const stored = await base.put(record);
-      await enforceImageCacheLimits(settings, base);
-      return stored;
+    put(record) {
+      const write = base.session.writes.then(async () => {
+        if (scope !== activeLoadScope) throw new Error('preload-cancelled: storage changed');
+        const settings = stateMemoryCache?.settings ?? activeSettings;
+        const storage = stateMemoryCache?.storage;
+        const headroom = !storage?.cacheBlockedReason && record.storageClass === 'permanent'
+          && hasBudgetHeadroom(base.session.usage, storageLimitBytes(settings), storage?.logBytes, record);
+        if (!headroom) await ensureCanStoreImageRecord(base, record, settings);
+        if (scope !== activeLoadScope) throw new Error('preload-cancelled: storage changed');
+        const stored = await base.put(record);
+        if (!headroom) await enforceImageCacheLimits(settings, base);
+        return stored;
+      });
+      base.session.writes = write.catch(() => {});
+      return write;
     }
   };
 }
@@ -3567,6 +3645,10 @@ async function enforceImageCacheLimits(settings = DEFAULT_SETTINGS, store = null
   });
   if (limitPlan.action === 'cleanup' && limitPlan.records.length > 0) {
     await activeStore.deleteMany(limitPlan.records);
+  } else if (activeStore.session && Number.isFinite(maxImageBytes)) {
+    activeStore.session.usage = {
+      at: Date.now(), changes: 0, bytes: limitPlan.totalBytes + allocatedBytes - maxImageBytes
+    };
   }
 
   return { temporaryPlan, limitPlan };
@@ -3622,7 +3704,7 @@ async function touchCacheRecordAccess(pageKey, { cacheHit = false } = {}) {
     readInc: 1,
     cacheHitInc: cacheHit ? 1 : 0
   });
-  await store.put(touched);
+  await store.put(touched, { touch: true });
   // 访问计数写回后限流同步，避免高频访问触发全量缓存重扫。
   await syncPreloadCacheState({ store, maxAgeMs: 3000 });
   return touched;
@@ -3775,7 +3857,7 @@ async function handleLibrary(message, sender) {
     if (!existing) await truncateBrowsingHistory(store, state.settings);
     const cached = await store.get(page.pageKey);
     if (cached && !cached.viewedAt && recordHasStoredImage(cached)) {
-      await store.put({ ...cached, viewedAt: observed });
+      await store.put({ ...cached, viewedAt: observed }, { touch: true });
       cooperativeCacheRecordsSyncedAt = 0;
     }
     return { ok: true };
@@ -4407,6 +4489,7 @@ async function writeRuntimeState(state) {
     cooperativeCacheRecords = [];
     cooperativeCacheRecordsSyncedAt = 0;
     activeLoadScope = {};
+    externalImageCacheFillState.cached.clear();
   }
   stateMemoryCache = next;
   schedulePersistRuntimeState(next);

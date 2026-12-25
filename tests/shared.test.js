@@ -2948,6 +2948,10 @@ test('directory preload store stores multiple pages for the same gid in one reco
   assert.equal((await store.get('2786404:2')).imageUrl, 'https://example.test/2.webp');
   assert.equal((await store.get('2786404:3')).imageUrl, 'https://example.test/3.webp');
   assert.equal((await store.getByResourceKey('https://example.test/3.webp')).pageKey, '2786404:3');
+  const batch = await store.getMany(['2786404:2', '2786404:3', '2786404:4']);
+  assert.deepEqual(batch.map(row => row?.pageKey), ['2786404:2', '2786404:3', undefined]);
+  assert.equal(await store.hasImageFile(batch[1]), true);
+  assert.equal(await store.hasImageFile({ directoryImageFile: '2786404/missing.jpg' }), false);
   assert.deepEqual((await store.list()).map((record) => record.pageKey), ['2786404:2', '2786404:3']);
 });
 

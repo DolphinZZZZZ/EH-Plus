@@ -117,6 +117,22 @@ export async function createDirectoryPreloadStore(rootHandle, { initialize = tru
     async get(pageKey) {
       return getDirectoryRecord(recordsDir, { pageKey });
     },
+    async getMany(keys) {
+      const groups = new Map();
+      return Promise.all(keys.map(async pageKey => {
+        const key = gidGroupStorageKey(gidFromPageKey(pageKey));
+        if (!groups.has(key)) groups.set(key, readDirectoryRecord(recordsDir, key));
+        const group = await groups.get(key);
+        return group?.pages?.[pageKey] ?? readDirectoryRecord(recordsDir, pageRecordStorageKey(pageKey));
+      }));
+    },
+    async hasImageFile(record) {
+      try {
+        return (await readFilePath(imagesDir, record.directoryImageFile)).size > 0;
+      } catch {
+        return false;
+      }
+    },
     async getByResourceKey(resourceKey) {
       return getDirectoryRecord(recordsDir, { resourceKey });
     },

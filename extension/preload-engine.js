@@ -171,6 +171,10 @@ export function createIndexedDbPreloadStore(db) {
     async get(pageKey) {
       return getPreloadRecord(db, pageKey);
     },
+    async getMany(keys) {
+      const store = storeFor(db, 'readonly');
+      return Promise.all(keys.map(key => idbRequest(store.get(key))));
+    },
     async getByResourceKey(resourceKey) {
       return getPreloadRecordByResourceKey(db, resourceKey);
     },
@@ -261,7 +265,19 @@ async function recordImageBlob(record) {
 export async function fetchPreloadReader(page, options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const requestDetails = [];
+  const indexed = options.indexed;
+  if (options.blobCacheEnabled !== false && indexed?.pageUrl === page.url
+    && indexed.nextReaderUrl && isReaderImageUrl(indexed.imageUrl)) {
+    try {
+      const image = await fetchBlob(fetchImpl, indexed.imageUrl, options.store);
+      return buildPreloadRecord({ page, parsed: indexed, image, html: '', now: options.now?.() ?? Date.now(), source: options.source });
+    } catch (error) {
+      if (stopImageRetry(error)) throw error;
+      // A signed URL may have expired. Obtain the current URL from the real page.
+    }
+  }
   const { html, parsed, detail } = await fetchReaderDocument(fetchImpl, page, {
+    store: options.store,
     source: options.source ?? 'reader-preload',
     debugTextEnabled: options.debugTextEnabled
   });
@@ -271,6 +287,7 @@ export async function fetchPreloadReader(page, options = {}) {
 
   if (imageUrl && options.blobCacheEnabled !== false) {
     const fetched = await fetchReaderImageWithNlRetry(fetchImpl, {
+      store: options.store,
       imageUrl,
       pageUrl: page.url,
       nlToken: parsed.nlToken,
@@ -298,11 +315,14 @@ export async function fetchPreloadReader(page, options = {}) {
   return record;
 }
 
-async function fetchReaderDocument(fetchImpl, page, options = {}) {
-  const { text: html, detail } = await fetchText(fetchImpl, page.url, {
+export async function fetchReaderDocument(fetchImpl, page, options = {}) {
+  const read = () => fetchText(fetchImpl, page.url, {
     source: options.source ?? 'reader-preload',
     debugTextEnabled: options.debugTextEnabled
   });
+  const { text: html, detail } = options.store
+    ? await sharePageLoad(options.store, 'html:' + page.url, read)
+    : await read();
   return {
     html,
     detail,
@@ -317,11 +337,12 @@ export async function buildExternalImageCacheFillRecord(event, options = {}) {
   if (!imageUrl) throw new Error('external image cache-fill requires an image URL');
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const image = await fetchBlob(fetchImpl, imageUrl);
+  const image = await fetchBlob(fetchImpl, imageUrl, options.store);
 
   return buildPreloadRecord({
     page,
     parsed: {
+      ...readerNavigation(page, event.navigation),
       imageUrl,
       imageName: event?.imageName ?? ''
     },
@@ -340,7 +361,7 @@ export async function buildExternalResourceCacheFillRecord(event, options = {}) 
   if (!imageUrl) throw new Error('external resource cache-fill requires an image URL');
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const image = await fetchBlob(fetchImpl, imageUrl);
+  const image = await fetchBlob(fetchImpl, imageUrl, options.store);
   const now = options.now?.() ?? Date.now();
 
   return {
@@ -399,6 +420,7 @@ export function buildPreloadRecord({ page, parsed, image, html, now, source }) {
     resourceKey: parsed.imageUrl,
     nextReaderUrl: parsed.nextReaderUrl ?? null,
     prevReaderUrl: parsed.prevReaderUrl ?? null,
+    nlToken: parsed.nlToken ?? null,
     imageName: parsed.imageName,
     title: titles.title,
     originalTitle: titles.originalTitle,
@@ -489,12 +511,22 @@ export async function runPreloadFromContext(context, settings = {}, runtime = {}
     });
     return result;
   } else if (context.type === 'gallery') {
-    const { text: html, detail } = await fetchText(fetchImpl, context.url, {
-      source: 'gallery-preload',
-      debugTextEnabled: settings.logDebugEnabled === true
-    });
-    requestDetails.push(detail);
-    pages.push(...parseGalleryHtml(html, context.url, limit).readerPages);
+    const seen = new Set();
+    for (const url of context.readerUrls ?? []) {
+      const page = classifyEhPage(url);
+      if (page?.type !== 'reader' || page.origin !== context.origin || page.gid !== context.gid || seen.has(page.pageKey)) continue;
+      seen.add(page.pageKey);
+      pages.push({ ...page, title: context.title, originalTitle: context.originalTitle });
+      if (pages.length >= limit) break;
+    }
+    if (!pages.length) {
+      const { text: html, detail } = await sharePageLoad(store, 'html:' + context.url, () => fetchText(fetchImpl, context.url, {
+        source: 'gallery-preload',
+        debugTextEnabled: settings.logDebugEnabled === true
+      }));
+      requestDetails.push(detail);
+      pages.push(...parseGalleryHtml(html, context.url, limit).readerPages);
+    }
   }
 
   const records = [];
@@ -506,7 +538,7 @@ export async function runPreloadFromContext(context, settings = {}, runtime = {}
 
   for (const page of pages) {
     const existing = await store.get(page.pageKey);
-    if (recordHasImageBlob(existing)) {
+    if (await hasStoredReaderImage(store, existing)) {
       remaining -= 1;
       onProgress?.(remaining);
       continue;
@@ -515,8 +547,9 @@ export async function runPreloadFromContext(context, settings = {}, runtime = {}
     try {
       const record = await sharePageLoad(store, page.pageKey, async () => {
         const cached = await store.get(page.pageKey);
-        if (recordHasImageBlob(cached)) return cached;
+        if (await hasStoredReaderImage(store, cached)) return cached;
         const fresh = await fetchPreloadReader(page, {
+          store, indexed: cached,
           fetchImpl,
           blobCacheEnabled: settings.blobCacheEnabled !== false,
           debugTextEnabled: settings.logDebugEnabled === true,
@@ -711,6 +744,42 @@ export async function preloadReaderChain(context, options = {}) {
 
 const pendingPages = new WeakMap();
 
+export function isReaderImageUrl(value) {
+  const url = parseUrl(value);
+  return url?.protocol === 'https:' && !url.username && !url.password && url.hostname.endsWith('.hath.network');
+}
+
+// Only real links in this gallery may drive a subsequent authenticated request.
+export function readerNavigation(page, source) {
+  const link = (url, direction) => {
+    const target = classifyEhPage(url);
+    return target?.type === 'reader' && target.origin === page.origin && target.gid === page.gid
+      && !new URL(target.url).searchParams.has('nl')
+      && (target.pageNo === page.pageNo + direction || target.pageNo === page.pageNo) ? target.url : null;
+  };
+  const nextReaderUrl = link(source?.nextReaderUrl, 1);
+  const prevReaderUrl = link(source?.prevReaderUrl, -1);
+  const nlToken = /^[a-zA-Z0-9_-]{1,128}$/.test(source?.nlToken ?? '') ? source.nlToken : null;
+  return { nextReaderUrl, prevReaderUrl, nlToken };
+}
+
+export async function resolveImageRecord(store, record) {
+  const seen = new Set();
+  while (record?.canonicalPageKey) {
+    const key = record.canonicalPageKey;
+    if (!/^\d+:\d+$/.test(key) || seen.has(key)) return null;
+    seen.add(key);
+    record = await store.get(key);
+  }
+  if (!recordHasImageBlob(record)) return null;
+  if (record.directoryImageFile && store.hasImageFile && !await store.hasImageFile(record)) return null;
+  return record;
+}
+
+async function hasStoredReaderImage(store, record) {
+  return Boolean(await resolveImageRecord(store, record));
+}
+
 export async function sharePageLoad(store, key, task) {
   const scope = store.loadScope ?? store;
   let pending = pendingPages.get(scope);
@@ -725,12 +794,38 @@ export async function sharePageLoad(store, key, task) {
   }
 }
 
+// The first viewer can render as soon as the bytes arrive. Keep the page lock
+// through persistence so a preload or a second tab cannot fetch it again.
+export function loadReaderImageForDisplay(store, page, imageUrl, navigation, fetchImpl, onWriteError) {
+  return new Promise((resolve, reject) => {
+    sharePageLoad(store, page.pageKey, async () => {
+      const existing = await store.get(page.pageKey);
+      const cached = await resolveImageRecord(store, existing);
+      if (cached) return cached;
+      const fresh = await buildExternalImageCacheFillRecord({
+        pageKey: page.pageKey, pageUrl: page.url, imageUrl, navigation
+      }, { fetchImpl, store });
+      const record = {
+        ...fresh,
+        nextReaderUrl: fresh.nextReaderUrl || existing?.nextReaderUrl || null,
+        prevReaderUrl: fresh.prevReaderUrl || existing?.prevReaderUrl || null,
+        nlToken: fresh.nlToken || existing?.nlToken || null,
+        readCount: existing?.readCount ?? 0,
+        cacheHitCount: existing?.cacheHitCount ?? 0
+      };
+      resolve(record);
+      await store.put(record).catch(onWriteError);
+      return record;
+    }).then(resolve, reject);
+  });
+}
+
 async function preloadReaderCandidate(candidate, options) {
   const { store, skipImageFetch, settings, fetchImpl, requestDetails, now } = options;
   const existing = await store.get(candidate.page.pageKey);
   const linkField = readerDirectionLinkField(candidate.direction);
-  if (recordHasImageBlob(existing)) {
-    const navigation = existing[linkField] === undefined
+  if (await hasStoredReaderImage(store, existing)) {
+    const navigation = existing[linkField] === undefined || (!existing[linkField] && existing.source === 'external-image-cache-fill')
       ? await resolveReaderNavigation({ ...candidate.page, url: existing.pageUrl ?? candidate.page.url }, {
         store,
         fetchImpl,
@@ -762,8 +857,9 @@ async function preloadReaderCandidate(candidate, options) {
 
   const load = async () => {
     const cached = await store.get(candidate.page.pageKey);
-    if (recordHasImageBlob(cached)) return cached;
+    if (await hasStoredReaderImage(store, cached)) return cached;
     const fresh = await fetchPreloadReader(candidate.page, {
+      store, indexed: cached,
       fetchImpl,
       blobCacheEnabled: settings.blobCacheEnabled !== false,
       debugTextEnabled: settings.logDebugEnabled === true,
@@ -788,7 +884,10 @@ async function preloadReaderCandidate(candidate, options) {
 
 async function resolveReaderNavigation(page, { store, fetchImpl, settings, requestDetails }) {
   const existing = await store.get(page.pageKey);
-  if (existing && existing.nextReaderUrl !== undefined && existing.prevReaderUrl !== undefined) {
+  const nav = readerNavigation(page, page.navigation);
+  if (nav.nextReaderUrl || nav.prevReaderUrl) return nav;
+  if (existing && existing.nextReaderUrl !== undefined && existing.prevReaderUrl !== undefined
+    && (existing.nextReaderUrl || existing.prevReaderUrl || existing.source !== 'external-image-cache-fill')) {
     return {
       nextReaderUrl: existing.nextReaderUrl ?? null,
       prevReaderUrl: existing.prevReaderUrl ?? null
@@ -800,6 +899,7 @@ async function resolveReaderNavigation(page, { store, fetchImpl, settings, reque
   let detail = null;
   try {
     const fetched = await fetchReaderDocument(fetchImpl, page, {
+      store,
       source: 'reader-nextlink',
       debugTextEnabled: settings.logDebugEnabled === true
     });
@@ -825,7 +925,7 @@ async function resolveReaderNavigation(page, { store, fetchImpl, settings, reque
     now: Date.now(),
     source: 'reader-nextlink'
   });
-  const currentExisting = existing ?? {};
+  const currentExisting = await store.get(page.pageKey) ?? {};
   const nextReaderUrl = parsed.nextReaderUrl ?? currentExisting.nextReaderUrl ?? null;
   const prevReaderUrl = parsed.prevReaderUrl ?? currentExisting.prevReaderUrl ?? null;
   await store.put({
@@ -1002,10 +1102,12 @@ function stopImageRetry(error) {
   return /stale-page-session|rate-limited|HTTP (429|509)|preload-cancelled/.test(error?.message ?? '');
 }
 
-async function fetchBlob(fetchImpl, url) {
+async function fetchBlob(fetchImpl, url, store) {
+  if (store) return sharePageLoad(store, 'image:' + url, () => fetchBlob(fetchImpl, url));
   const response = await fetchImpl(url, { credentials: 'include', cache: 'force-cache' });
   if (!response?.ok) throw new Error(`HTTP ${response?.status ?? 'error'} for ${url}`);
   const blob = await response.blob();
+  if (!blob.size) throw new Error('Empty image response');
   const resolvedType = resolveImageResponseMimeType({
     contentType: response.headers?.get?.('content-type'),
     blobType: blob.type,
@@ -1022,7 +1124,7 @@ async function fetchBlob(fetchImpl, url) {
 }
 
 async function fetchReaderImageWithNlRetry(fetchImpl, options) {
-  const initialError = await fetchBlob(fetchImpl, options.imageUrl)
+  const initialError = await fetchBlob(fetchImpl, options.imageUrl, options.store)
     .then((image) => ({ image }))
     .catch((error) => ({ error }));
   if (initialError.image) {
@@ -1069,7 +1171,7 @@ async function retryReaderImageWithNl(fetchImpl, options, fallbackError) {
 
     if (parsed.imageUrl) {
       try {
-        const image = await fetchBlob(fetchImpl, parsed.imageUrl);
+        const image = await fetchBlob(fetchImpl, parsed.imageUrl, options.store);
         return {
           image,
           imageUrl: parsed.imageUrl,

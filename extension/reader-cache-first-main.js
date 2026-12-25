@@ -100,6 +100,14 @@
     refreshPageKey('message');
     if (message?.type !== APPLY_MESSAGE || message.pageKey !== state.pageKey) return;
 
+    if (message.result === 'download') {
+      state.settled = true;
+      state.cachedUrl = '';
+      clearTimeout(state.hardRestoreTimer);
+      setStatus('download');
+      return;
+    }
+
     if (message.result === 'hit' && LOCAL_URL_PATTERN.test(message.url || '') && !isOwnAutoPagerActive()) {
       state.cachedUrl = message.url;
       applyCachedUrl(message.url);
@@ -627,6 +635,7 @@
     const img = document.querySelector('#img');
     if (img?.dataset) {
       delete img.dataset.ehplusCacheHit;
+      delete img.dataset.ehplusDownloaded;
       delete img.dataset.ehplusCachePageKey;
       delete img.dataset.ehplusCacheScope;
       delete img.dataset.ehplusCacheFirstPending;

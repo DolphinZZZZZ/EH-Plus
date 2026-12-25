@@ -1,7 +1,7 @@
 {
   "name": "eh-plus",
-  "version": "1.1.1",
-  "description": "Official 1.1.1 build for EH-Plus.",
+  "version": "1.1.2",
+  "description": "Official 1.1.2 build for EH-Plus.",
   "type": "module",
   "private": true,
   "scripts": {

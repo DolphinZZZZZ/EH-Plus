@@ -71,3 +71,9 @@ The floating panel also includes an about group. It shows the current extension 
 
 
 
+## 1.1.2 缓存复用验收
+
+- 运行 `node --test`。检查 100 页热读模拟、首图等待、共享指针、文件缺失、并发下载、慢写入、缓存失效、余量不足和画廊索引批读。
+- 在 Chrome 另开阅读页，检查扩展版本、主图实际解码及拼接页的 `data-ehplus-reader-source`。值为 `local` 时使用了本地图片和导航，`index` 表示从索引取图址后下载。未标注的拼接页经过了 HTML 解析。
+- 分开检查页面和扩展后台的网络请求。浏览器 HTTP 缓存、Data URL 交付量、账户配额各有独立口径。
+

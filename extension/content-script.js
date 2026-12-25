@@ -296,6 +296,11 @@ async function answerPageNetworkActivityQuery(pageSessionId, message) {
     pendingRequestCount: pendingImages.length,
     pendingImageCount: pendingImages.length,
     observations: collectReaderImageObservations(),
+    ...(message.includeNavigation && document.readyState !== 'loading'
+      ? (parseReaderPageKey(location.href)
+        ? { navigation: readerDocumentNavigation(document, location.href) }
+        : { readerUrls: [...collectReaderPageUrlsByKey().values()], ...currentPageTitles() })
+      : {}),
     pageSessionId,
     pageSessionMatched: !message?.pageSessionId || message.pageSessionId === pageSessionId,
     url: location.href,
@@ -437,7 +442,7 @@ async function yieldLocalReaderCacheFirstToBuiltInAutoPager() {
   if (!pageKey) return;
   const state = localReaderCacheFirstState;
   if (state && !state.settled && state.pageKey === pageKey) {
-    settleLocalReaderCacheFirst(state, 'auto-pager');
+    await state.query;
   }
   await waitForLocalReaderCacheFirstNetworkBlockRelease(pageKey, 'auto-pager');
 }
@@ -630,17 +635,50 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
     scheduleCheck();
   };
 
-  // Super-preloader 拼接速度模型：Aplus 开启时提前抓取并构建好下一页
-  // （含本地缓存查询），滚动到阈值时直接插入已就绪的片段，不再现场 fetch。
+  // Aplus prepares one page ahead. Check the local image and real next link
+  // before requesting HTML or creating any element with a remote src.
   const fetchAndPrepare = async (pageUrl) => {
-    const response = await fetch(pageUrl, {
-      credentials: 'include',
-      cache: 'force-cache'
-    });
-    if (!response.ok) throw new Error(`fetch-${response.status}`);
-    const html = await response.text();
-    const pageDoc = new DOMParser().parseFromString(html, 'text/html');
     const page = parseReaderPage(pageUrl);
+    const preferLocal = isReaderCacheFirstEnabled();
+    const local = preferLocal
+      ? await queryInternalPageCache(page.pageKey, pageUrl, { countStats: true, readerNavigation: true }).catch(() => null)
+      : null;
+    let delivery = isUsableCacheHit(local) ? local.delivery.url : '';
+    const navigation = local?.navigation;
+    if (navigation?.nextReaderUrl) {
+      if (!delivery && local.indexedUrl) delivery = await requestReaderImage(pageUrl, local.indexedUrl, navigation);
+      if (delivery) {
+        const fragment = localReaderFragment(page, navigation, delivery, local, state.appendedPages + 1, state.settings.separator);
+        return { fragment, nextUrl: navigation.nextReaderUrl };
+      }
+    }
+
+    const remote = preferLocal ? await chrome.runtime.sendMessage({
+      type: 'EHPLUS_READER_DOCUMENT', pageUrl, hasLocalImage: Boolean(delivery)
+    }).catch(() => null) : null;
+    if (remote?.ok === false) throw new Error(remote.error || 'reader-document-failed');
+    let html = remote?.html;
+    if (html == null) {
+      const response = await fetch(pageUrl, { credentials: 'include', cache: 'force-cache' });
+      if (!response.ok) throw new Error(`fetch-${response.status}`);
+      html = await response.text();
+    }
+    // A template keeps the native src inert until the delivery choice is final.
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const pageDoc = template.content;
+    const nextUrl = readerNextUrlFromDocument(pageDoc, pageUrl, html);
+    pageDoc.querySelectorAll('script, iframe, object, embed').forEach(node => node.remove());
+    const original = pageDoc.querySelector('#img');
+    const src = original?.getAttribute('src');
+    if (src && preferLocal && !delivery) {
+      delivery = await requestReaderImage(pageUrl, new URL(src, pageUrl).href,
+        remote?.navigation ?? readerDocumentNavigation(pageDoc, pageUrl, html));
+    }
+    if (original && delivery) {
+      original.removeAttribute('srcset');
+      original.removeAttribute('src');
+    }
     const fragment = buildBuiltInAutoPagerFragment(pageDoc, html, pageUrl, {
       page,
       pageIndex: state.appendedPages + 1,
@@ -648,11 +686,9 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
     });
     if (!fragment) throw new Error('missing-reader-fragment');
 
-    await applyBuiltInAutoPagerCache(fragment, page);
-    return {
-      fragment,
-      nextUrl: readerNextUrlFromDocument(pageDoc, pageUrl, html)
-    };
+    const img = fragment.querySelector('img[id^="sp-exhentai-img-"]');
+    if (img && delivery) applyReaderDelivery(img, page, delivery, local, src);
+    return { fragment, nextUrl };
   };
 
   const prepareNextPage = (pageUrl) => {
@@ -695,7 +731,6 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
 
   return {
     start() {
-      document.documentElement.dataset.ehplusOwnAutoPager = '1';
       // 先等 cache-first 让位并释放 DNR 网络门，再预取/拼接，
       // 否则最早拼入的页面图片会被门规则重定向成占位图。
       state.cacheFirstYield = yieldLocalReaderCacheFirstToBuiltInAutoPager().catch(() => {});
@@ -705,6 +740,7 @@ function createBuiltInAutoPagerController(pageSessionId, settings) {
       report(state.status, 'start');
       state.cacheFirstYield.then(() => {
         if (state.stopped) return;
+        document.documentElement.dataset.ehplusOwnAutoPager = '1';
         // Super-preloader Aplus 在启动时就预取第一个下一页，翻到底部即插即用。
         if (state.settings.aplus) {
           prepareNextPage(state.nextUrl);
@@ -1031,23 +1067,24 @@ function insertGalleryAutoPagerFragment(container, fragment) {
   }
 }
 
-// 拼接页缩略图的本地缓存替换：与 applyLocalGalleryCache 相同的规则，
-// 但只扫描本片段，使用内部快速查询（不计入命中率统计）。
+// Batch the index only. Sending 48 full-size data URLs in one message can
+// exceed Chrome's message limit even when individual images are small.
 async function applyGalleryAutoPagerCache(fragment) {
   if (!isReaderCacheFirstEnabled()) return;
 
-  const links = Array.from(fragment.querySelectorAll('a[href*="/s/"]'));
-  const seen = new Set();
-  let queried = 0;
-
-  for (const link of links) {
-    if (queried >= LOCAL_CACHE_GALLERY_LIMIT) break;
+  const targets = new Map();
+  for (const link of fragment.querySelectorAll('a[href*="/s/"]')) {
+    if (targets.size >= LOCAL_CACHE_GALLERY_LIMIT) break;
     const pageKey = parseReaderPageKey(link.href);
     const img = link.querySelector('img');
-    if (!pageKey || !img || img.dataset.ehplusCacheHit === 'true' || seen.has(pageKey)) continue;
-
-    seen.add(pageKey);
-    queried += 1;
+    if (!pageKey || !img || img.dataset.ehplusCacheHit === 'true' || targets.has(pageKey)) continue;
+    targets.set(pageKey, { link, img });
+  }
+  if (!targets.size) return;
+  const result = await chrome.runtime.sendMessage({ type: 'EHPLUS_GALLERY_INDEX', keys: [...targets.keys()] }).catch(() => null);
+  for (const pageKey of result?.keys ?? []) {
+    const { link, img } = targets.get(pageKey);
+    if (img.dataset.ehplusCacheHit === 'true') continue;
     const response = await queryInternalPageCache(pageKey, link.href);
     if (!isUsableCacheHit(response)) continue;
 
@@ -1091,6 +1128,20 @@ function readerNextUrlFromDocument(doc, baseUrl, html = '') {
 
   const match = String(html || doc?.documentElement?.innerHTML || '').match(/\bnexturl\s*=\s*["']([^"']+)["']/i);
   return normalizeReaderUrl(match?.[1] ?? '', baseUrl);
+}
+
+function readerDocumentNavigation(doc, pageUrl, html = '') {
+  const img = doc.querySelector('#img');
+  const retry = doc.querySelector('#loadfail');
+  const prev = doc.querySelector('#prev[href]')?.getAttribute('href')
+    || (html || doc.documentElement?.innerHTML || '').match(/\bprevurl\s*=\s*["']([^"']+)["']/i)?.[1];
+  return {
+    nextReaderUrl: readerNextUrlFromDocument(doc, pageUrl, html),
+    prevReaderUrl: normalizeReaderUrl(prev, pageUrl),
+    nlToken: img?.dataset.ehplusReaderNlRetryToken || img?.dataset.ehplusCacheFirstNlRetryToken
+      || extractBuiltInAutoPagerNlToken(img?.getAttribute('onerror'))
+      || extractBuiltInAutoPagerNlToken(retry?.getAttribute('onclick'))
+  };
 }
 
 function normalizeReaderUrl(value, baseUrl) {
@@ -1353,22 +1404,60 @@ function sanitizeBuiltInAutoPagerInlineHandlers(root) {
   });
 }
 
-async function applyBuiltInAutoPagerCache(fragment, page) {
-  if (!isReaderCacheFirstEnabled()) return;
-  const img = fragment.querySelector('img[id^="sp-exhentai-img-"]') ?? fragment.querySelector('img[src]');
-  if (!img || !page?.pageKey) return;
-  // 拼接页是独立的一次图片访问：读取尝试与命中都计入统计。
-  const response = await queryInternalPageCache(page.pageKey, page.url, { countStats: true });
-  if (!isUsableCacheHit(response)) return;
-  applyCachedImage(img, response.delivery.url, {
-    pageKey: page.pageKey,
-    scope: 'autopager'
+async function requestReaderImage(pageUrl, imageUrl, navigation) {
+  if (!/^https:\/\/[^/:]+\.hath\.network(?::\d+)?\//i.test(imageUrl)) return '';
+  const response = await chrome.runtime.sendMessage({
+    type: 'EHPLUS_READER_IMAGE', pageUrl, imageUrl, navigation
+  }).catch(() => null);
+  return /^data:image\//i.test(response?.url) ? response.url : '';
+}
+
+function applyReaderDelivery(img, page, url, local, originalSrc) {
+  if (!img.dataset.ehplusReaderNlRetryToken && /^https:\/\/[^/:]+\.hath\.network(?::\d+)?\//i.test(originalSrc)) {
+    img.addEventListener('error', () => {
+      if (img.src !== url) return;
+      delete img.dataset.ehplusCacheHit;
+      img.src = originalSrc;
+    }, { once: true });
+  }
+  if (isUsableCacheHit(local)) {
+    applyCachedImage(img, url, { pageKey: page.pageKey, scope: 'autopager', originalSrc });
+  } else {
+    img.dataset.ehplusOriginalSrc = originalSrc || '';
+    img.dataset.ehplusDownloaded = 'true';
+    img.src = url;
+  }
+}
+
+function localReaderFragment(page, navigation, url, local, pageIndex, separator) {
+  const fragment = document.createDocumentFragment();
+  if (separator) fragment.appendChild(buildBuiltInAutoPagerSeparator(page.url, page.pageNo));
+  const root = document.createElement('div');
+  Object.assign(root.dataset, {
+    ehplusAutopager: 'true', ehplusAutopagerPageIndex: String(pageIndex),
+    ehplusReaderPageUrl: page.url, ehplusReaderPageKey: page.pageKey,
+    ehplusReaderSource: isUsableCacheHit(local) ? 'local' : 'index'
   });
+  const link = document.createElement('a');
+  link.href = navigation.nextReaderUrl;
+  const img = document.createElement('img');
+  img.id = `sp-exhentai-img-${pageIndex}-1`;
+  img.dataset.ehplusOriginalId = 'img';
+  if (navigation.nlToken) {
+    img.dataset.ehplusReaderNlRetryToken = navigation.nlToken;
+    img.dataset.ehplusReaderNlRetryPageUrl = page.url;
+  }
+  applyReaderDelivery(img, page, url, local, local.imageUrl || local.indexedUrl);
+  link.appendChild(img);
+  root.appendChild(link);
+  fragment.appendChild(root);
+  return fragment;
 }
 
 async function queryInternalPageCache(pageKey, pageUrl, options = {}) {
   return promiseWithTimeout(chrome.runtime.sendMessage({
     type: INTERNAL_CACHE_QUERY_TYPE,
+    readerNavigation: options.readerNavigation === true,
     pageKey,
     pageUrl,
     responseMode: 'url',
@@ -1459,6 +1548,7 @@ function collectExternalImageCacheFillItems() {
     seen.add(dedupeKey);
     items.push({
       pageKey: candidate.pageKey ?? '',
+      navigation: candidate.source === 'reader-dom' ? readerDocumentNavigation(document, location.href) : undefined,
       pageUrl: candidate.pageUrl ?? (candidate.pageKey ? pageUrlByKey.get(candidate.pageKey) : '') ?? '',
       imageUrl,
       url: imageUrl,
@@ -1812,11 +1902,22 @@ function installLocalReaderCacheFirstController() {
       });
       return null;
     })
-    .then((url) => {
+    .then(async (url) => {
+      if (!url && !state.settled && ['not-found', 'not-deliverable'].includes(state.response?.reason)) {
+        if (document.readyState === 'loading') {
+          await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+        }
+        tryLocalReaderCacheFirstImage(state);
+        if (!state.settled && state.originalSrc && parseReaderPageKey(location.href) === state.pageKey) {
+          url = await requestReaderImage(state.pageUrl, state.originalSrc, readerDocumentNavigation(document, state.pageUrl));
+          state.downloaded = Boolean(url);
+        }
+      }
+      if (state.settled) return null;
       state.cachedUrl = url;
       if (url) {
         tryLocalReaderCacheFirstImage(state);
-        settleLocalReaderCacheFirst(state, 'hit');
+        settleLocalReaderCacheFirst(state, state.downloaded ? 'download' : 'hit');
       } else {
         settleLocalReaderCacheFirst(state, state.error ? 'error' : state.queryFallbackReason || 'miss');
       }
@@ -1930,7 +2031,7 @@ function tryLocalReaderCacheFirstImage(state) {
   });
 
   if (state.cachedUrl) {
-    settleLocalReaderCacheFirst(state, 'hit');
+    settleLocalReaderCacheFirst(state, state.downloaded ? 'download' : 'hit');
   }
 }
 
@@ -1958,7 +2059,17 @@ function settleLocalReaderCacheFirst(state, reason) {
 
   const img = state.image ?? document.querySelector(LOCAL_READER_CACHE_FIRST_IMG_SELECTOR);
   const activeAutoPager = isAutoPagerCompatibilityActive();
-  if (reason === 'hit' && state.cachedUrl && !activeAutoPager) {
+  if (reason === 'download' && state.cachedUrl && img && !activeAutoPager) {
+    postLocalReaderCacheFirstMainDecision({ pageKey: state.pageKey, result: 'download' });
+    delete img.dataset.ehplusCacheFirstPending;
+    img.dataset.ehplusOriginalSrc = state.originalSrc;
+    img.dataset.ehplusDownloaded = 'true';
+    img.removeAttribute(LOCAL_READER_CACHE_FIRST_ORIGINAL_SRC_ATTR);
+    img.removeAttribute(LOCAL_READER_CACHE_FIRST_ORIGINAL_SRCSET_ATTR);
+    trackLocalReaderCacheFirstImageLoad(img, state, 'download');
+    img.src = state.cachedUrl;
+    scheduleLocalReaderCacheFirstNetworkBlockRelease(state.pageKey, 'download');
+  } else if (reason === 'hit' && state.cachedUrl && !activeAutoPager) {
     setLocalReaderCacheFirstNetworkBlockDebug('kept-for-hit', {
       pageKey: state.pageKey,
       reason: 'hit'
@@ -2620,8 +2731,10 @@ async function applyLocalCacheToCurrentPage() {
 }
 
 async function applyLocalReaderCache(pageKey) {
+  if (localReaderCacheFirstState?.pageKey === pageKey) return;
   const img = document.querySelector('#img');
-  if (!img || img.dataset.ehplusCacheHit === 'true' || img.dataset.ehplusCacheFirstPending === 'true' || isAutoPagerCompatibilityActive()) return;
+  if (!img || img.dataset.ehplusDownloaded === 'true' || img.dataset.ehplusCacheHit === 'true'
+    || img.dataset.ehplusCacheFirstPending === 'true' || isAutoPagerCompatibilityActive()) return;
 
   // 纯投递查询：统计（访问/命中）由页面会话与 cache-first 主图查询负责，避免同一次访问重复计数。
   const response = await queryLocalPageCache(pageKey, location.href, { countStats: false, fastResponse: true });
@@ -2634,28 +2747,7 @@ async function applyLocalReaderCache(pageKey) {
 }
 
 async function applyLocalGalleryCache() {
-  const links = Array.from(document.querySelectorAll('a[href*="/s/"]'));
-  const seen = new Set();
-  let queried = 0;
-
-  for (const link of links) {
-    if (queried >= LOCAL_CACHE_GALLERY_LIMIT) break;
-
-    const pageKey = parseReaderPageKey(link.href);
-    const img = link.querySelector('img');
-    if (!pageKey || !img || img.dataset.ehplusCacheHit === 'true' || seen.has(pageKey)) continue;
-
-    seen.add(pageKey);
-    queried += 1;
-    // 缩略图替换走快速内存路径，不触发全量缓存重扫，也不计入命中率统计。
-    const response = await queryLocalPageCache(pageKey, link.href, { countStats: false, fastResponse: true });
-    if (!isUsableCacheHit(response)) continue;
-
-    applyCachedImage(img, response.delivery.url, {
-      pageKey,
-      scope: 'gallery'
-    });
-  }
+  return applyGalleryAutoPagerCache(document);
 }
 
 async function queryLocalPageCache(pageKey, pageUrl, options = {}) {
@@ -3559,7 +3651,7 @@ async function readStoredPanelState() {
 
 function buildInitialPanelFallbackState() {
   return {
-    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.1.1',
+    extensionVersion: chrome.runtime?.getManifest?.().version ?? '1.1.2',
     runtime: {
       owner: 'extension'
     },
@@ -3619,7 +3711,7 @@ function buildInitialPanelFallbackState() {
     migration: {},
     cleanup: {},
     about: {
-      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.1.1'
+      currentVersion: chrome.runtime?.getManifest?.().version ?? '1.1.2'
     },
     logs: [],
     __ehplusPanelBootstrapOnly: true
@@ -5081,7 +5173,8 @@ function handleReaderImageLiveEvent(target, kind) {
     key = entry.errorCount > 1 ? 'liveRetryFail' : 'liveFailed';
   } else if (kind === 'load') {
     const url = target.currentSrc || target.src || '';
-    const fromCache = target.dataset.ehplusCacheHit === 'true' || /^(data:|blob:|chrome-extension:)/.test(url);
+    const fromCache = target.dataset.ehplusCacheHit === 'true'
+      || (target.dataset.ehplusDownloaded !== 'true' && /^(data:|blob:|chrome-extension:)/.test(url));
     if (entry.errorCount > 0) {
       key = 'liveRetryOk';
       entry.errorCount = 0;
